@@ -96,6 +96,56 @@ impl Git {
         Ok((status.code().unwrap_or(-1), reader.join().unwrap_or_default()))
     }
 
+    /// Run git and hand over each line it prints as it prints it: progress
+    /// meters included, which git separates with carriage returns.
+    pub fn run_streaming(&self, args: &[&str], on_output: &mut dyn FnMut(&str)) -> Result<()> {
+        use std::io::Read;
+        let mut child = self
+            .cmd(args)
+            // There is no terminal to answer a password prompt on: fail instead of hanging.
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("could not run git")?;
+        let mut pipe = child.stderr.take().unwrap();
+        let (mut line, mut last, mut error) = (String::new(), String::new(), None);
+        let mut emit = |line: &mut String| {
+            let text = line.trim();
+            if !text.is_empty() {
+                on_output(text);
+                last = text.to_string();
+                if text.starts_with("error") || text.starts_with("fatal") {
+                    error.get_or_insert(text.to_string());
+                }
+            }
+            line.clear();
+        };
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = pipe.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            for ch in String::from_utf8_lossy(&buf[..n]).chars() {
+                match ch {
+                    '\n' | '\r' => emit(&mut line),
+                    _ => line.push(ch),
+                }
+            }
+        }
+        emit(&mut line);
+        if !child.wait()?.success() {
+            bail!(
+                "git {}: {}",
+                args[0],
+                error.unwrap_or(if last.is_empty() { "failed".into() } else { last })
+            );
+        }
+        Ok(())
+    }
+
     /// True when git exits 0.
     pub fn ok(&self, args: &[&str]) -> bool {
         matches!(self.raw(args, &[]), Ok((0, _, _)))

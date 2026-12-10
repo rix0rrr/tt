@@ -47,7 +47,7 @@ submitting works.
 |---|---|
 | `tt` | Print the current stack and exit. |
 | `tt e` | Explore and edit the stack. |
-| `tt m` | Pick a branch of the stack, check it out, exit. |
+| `tt m` | Pick a branch (or commit) of the stack, Enter checks it out, exit. |
 
 Run it anywhere inside a repository, on a branch of your stack. If
 `gh stack` already tracks the stack, `tt` follows that. Otherwise it works
@@ -59,13 +59,14 @@ The main keys in `tt e` (`?` lists all of them):
 | Key | |
 |---|---|
 | `j` `k` / `h` `l` | Move the cursor / switch between the branch and commit columns |
-| `Enter`, `Space` | Explore: a commit, or on a branch name everything that branch adds |
+| `Space` | Explore: a commit, or on a branch name everything that branch adds |
 | `J` `K` | Move the selected commit or branch down / up the stack |
 | `[` `]` | Move a branch label down / up by one commit |
 | `R` | Restack |
 | `s` `w` `d` | Squash into the commit below, reword, drop |
 | `b` | Put a new branch on a commit (the name is suggested) |
-| `c`, `m` | Check out a branch, restacking up to it first if it is stale |
+| `m` | Check out the selected branch (restacking up to it first if it is stale) or commit |
+| `E` | Edit the whole stack in your editor (`git rebase -i --update-refs`) |
 | `S` | Publish: push, create missing pull requests, link the stack |
 | `u` | Undo the last operation |
 
@@ -76,6 +77,8 @@ the selected file or hunk.
 
 - **Restack** stashes uncommitted changes and brings them back afterwards.
   The other history-rewriting operations ask for a clean working tree.
+- **Stale branches** (above the line) do not get in the way of changes below
+  the line. An operation that does reach up there restacks first, by itself.
 - **Conflicts.** If a rebase stops, `tt` shows where it stopped and what is
   still queued. Resolve it and run `git rebase --continue` (or `--abort`)
   in another terminal; `tt` picks up from there.

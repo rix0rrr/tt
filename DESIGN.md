@@ -13,7 +13,7 @@ notices and redraws.
 |---|---|
 | `tt` | Print the current stack (same rendering as the timeline) and exit. |
 | `tt e` / `tt edit` | Full TUI: explore and modify the stack. |
-| `tt m` / `tt move` | Timeline starting on the branch column; Enter on a branch checks it out (restacking up to it if it is stale, §7) and exits. Navigation and the explorer work as in `tt e` (Space, or Enter on a commit); keys that change the stack are off. |
+| `tt m` / `tt move` | Timeline starting on the branch column; Enter checks out the selected branch (restacking up to it if it is stale, §7) or commit and exits. Navigation and Space (explore) work as in `tt e`; keys that change the stack are off. |
 
 "Current stack" is the stack containing the checked-out branch. One stack is
 shown at a time. Stacks are strictly linear.
@@ -298,14 +298,13 @@ never holds the index lock while you run git in another terminal.
 
 ## 6. Commit explorer
 
-Enter or Space opens the explorer on the selected cell; `q`/`Esc` closes it.
+Space opens the explorer on the selected cell, in `tt e` and `tt m` alike;
+`q`/`Esc` closes it.
 
 - On a **commit**: that commit.
 - On a **branch label**: everything the branch adds, i.e. the diff from its
   `base` to its tip, not just its last commit.
 - On the **working copy** or **staged** row: those changes.
-
-In `tt m`, Enter on a branch label checks it out, so use Space there.
 
 ```
  Branch login-2: 2 commits                          ← messages (scrolls)
@@ -341,9 +340,20 @@ M   main.rs      │ +new line
 
 Operations run immediately; there is no pending plan.
 
-**Preconditions.** History-rewriting operations need a clean working tree and
-no rebase in progress. Everything except restack also needs the stack to be
-fully restacked. Otherwise the key shows a one-line reason.
+**Preconditions.** History-rewriting operations need a clean working tree
+(restack excepted, see below) and no rebase in progress. Otherwise the key
+shows a one-line reason.
+
+**The restack line and other operations.** Below the line the stack is in
+order, so an operation that stays there runs as it is: the plan is made for
+the lower branches only and the stale branches are not touched. An operation
+that reaches above the line (a commit or branch up there, a move across the
+line, or `E`) needs the whole stack in order: `tt` restacks first, on its
+own, and then runs the operation. Restacking rewrites the commits above the
+line, so the commit the operation is about is found again by its position
+(branch and index). If that restack stops on a conflict, the operation is
+not run; finish the rebase and repeat it. Undo then only undoes the
+operation, not the restack before it.
 
 **Restack stashes.** Restack (`R`, and the restack that a checkout triggers)
 does not refuse a dirty tree: it runs `git stash push`, restacks, goes to the
@@ -371,7 +381,8 @@ uses exactly the same path. Requires git 2.38.
 | Operation | Effect |
 |---|---|
 | Restack | Todo of every branch's `base..tip` from the lowest stale branch up. |
-| Check out a branch | Plain `git checkout` below the line. A branch above the line is first restacked **up to and including itself** (branches above it stay stale and the line moves up), then checked out; if that rebase stops, you land on the branch once you finish it, or back where you were if you abort. Uncommitted changes come along, as with a plain checkout (see "Restack stashes"). |
+| Check out (`m`; Enter in `tt m`) | On a branch name: plain `git checkout` below the line. A branch above the line is first restacked **up to and including itself** (branches above it stay stale and the line moves up), then checked out; if that rebase stops, you land on the branch once you finish it, or back where you were if you abort. Uncommitted changes come along, as with a plain checkout (see "Restack stashes"). On a commit: `git checkout --detach`. |
+| Edit the stack (`E`) | `git rebase -i --update-refs` over the whole stack, from the bottom branch's base to the top, in your editor, with git's own todo list. `tt` checks out the top branch first, because `--update-refs` leaves out whichever branch is checked out when the list is written. Afterwards you are back on the branch you started from, and undo restores every branch. |
 | Move commit up/down | Swap with its neighbor. If the neighbor is a branch boundary, the commit changes branch: that is a plain `update-ref` of the label, no rebase. |
 | Move branch up/down | Swap two adjacent branches, each with all its commits. |
 | Shift label up/down | Move only the label by one commit (`update-ref`). |
@@ -388,7 +399,12 @@ uses exactly the same path. Requires git 2.38.
 | Discard structure changes | Drop the pending copy and follow the forge's stack again. |
 | Undo | Restore `undo.json`. |
 
-For squash and reword the TUI is suspended while git runs the editor.
+For squash, reword and `E` the TUI is suspended while git runs the editor.
+
+**Output of slow commands.** `fetch` and `checkout` run with `--progress`,
+and each line git prints (progress meters included) is shown on the status
+line as it arrives. They run without a terminal, so a password prompt fails
+instead of hanging (`GIT_TERMINAL_PROMPT=0`).
 
 **Progress.** While git rebases (restack and every other rewriting
 operation that is not waiting for your editor), the status line shows
@@ -427,7 +443,8 @@ again (best effort) and `op.json` is deleted.
 | `d` `u` | (see below) | Half a page down / up in the diff |
 | `n` `N` | (see below) | Next / previous hunk |
 | `Tab` | — | Cycle focus: files, diff, messages |
-| `Enter` `Space` | Open explorer (in `tt m`, Enter on a branch checks it out) | — |
+| `Space` | Open explorer | — |
+| `Enter` | Nothing in `tt e`; in `tt m`: check out and exit | In the file pane: go to the diff |
 | `q` `Esc` | Quit | Close explorer |
 | `J` `K` | Move selected commit or branch down/up | — |
 | `[` `]` | Shift selected branch label down/up | — |
@@ -439,8 +456,8 @@ again (best effort) and `op.json` is deleted.
 | `b` | Add branch at commit | — |
 | `a` | Add existing branch to stack | — |
 | `n` | Rename unpushed branch | — |
-| `c` | Check out selected branch, restacking up to it if needed | — |
-| `m` | Move mode: pick a branch as in `tt m`; Enter checks it out and returns to editing, Esc cancels | — |
+| `m` | Check out the selected branch (restacking up to it if needed) or commit | — |
+| `E` | Edit the whole stack with `git rebase -i --update-refs` | — |
 | `f` | Fetch | — |
 | `S` | Submit | — |
 | `I` | Discard unpublished structure changes | — |

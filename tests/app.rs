@@ -93,7 +93,7 @@ fn explorer_shows_files_and_stages_a_file() {
     r.write("b.txt", "changed\n");
     let mut app = app(&r, Mode::Edit);
     // Rows: c, working copy, b, a, main. The cursor starts on b's label row.
-    keys(&mut app, "k\n");
+    keys(&mut app, "k ");
     let s = screen(&mut app);
     assert!(s.iter().any(|l| l.contains("M b.txt")), "{s:#?}");
     assert!(s.iter().any(|l| l.contains("+changed")), "{s:#?}");
@@ -103,7 +103,7 @@ fn explorer_shows_files_and_stages_a_file() {
     assert!(screen(&mut app).iter().any(|l| l.contains("● staged")));
 
     // A commit: timeline stays on top, diff below.
-    keys(&mut app, "G\n");
+    keys(&mut app, "G ");
     let s = screen(&mut app);
     assert!(
         s.iter().any(|l| l.contains("A root.txt")) && s.iter().any(|l| l.contains("+root")),
@@ -143,11 +143,11 @@ fn moving_to_a_stale_branch_restacks_up_to_it() {
 }
 
 #[test]
-fn move_mode_can_explore_a_commit_before_switching() {
+fn move_mode_explores_with_space_and_checks_out_with_enter() {
     let r = stack3("a");
     let mut app = app(&r, Mode::Move);
     // Rows: c, b, a, main; the cursor starts on `a`'s label. Look at commit `b`.
-    keys(&mut app, "lk\n");
+    keys(&mut app, "lk ");
     let s = screen(&mut app);
     assert!(
         s.iter().any(|l| l.contains("A b.txt")) && s.iter().any(|l| l.contains("+b")),
@@ -160,9 +160,21 @@ fn move_mode_can_explore_a_commit_before_switching() {
     keys(&mut app, "dy");
     assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
 
-    keys(&mut app, "h\n");
+    // Enter on a commit checks that commit out and exits.
+    let b = r.g(&["rev-parse", "b"]);
+    keys(&mut app, "\n");
     assert!(app.quit);
+    assert_eq!(r.git.current_branch(), None, "detached");
+    assert_eq!(r.g(&["rev-parse", "HEAD"]), b);
+
+    // Enter on a branch name checks the branch out and exits, also when already there.
+    let mut again = App::new(r.git.clone(), Box::new(NoForge), Mode::Move);
+    keys(&mut again, "gj\n");
+    assert!(again.quit);
     assert_eq!(r.git.current_branch().unwrap(), "b");
+    let mut same = App::new(r.git.clone(), Box::new(NoForge), Mode::Move);
+    keys(&mut same, "\n");
+    assert!(same.quit);
 }
 
 #[test]
@@ -171,7 +183,7 @@ fn exploring_a_branch_label_shows_everything_the_branch_adds() {
     r.g(&["commit", "-q", "--allow-empty", "-m", "Second on b", "-m", "With a body line."]);
     r.commit("b2.txt", "more\n", "Third on b");
     let mut edit = app(&r, Mode::Edit);
-    keys(&mut edit, "h\n");
+    keys(&mut edit, "h ");
     let s = screen(&mut edit);
     let has = |text: &str| s.iter().any(|l| l.contains(text));
     assert!(has("Branch b: 3 commits") && has("Third on b") && has("Second on b"), "{s:#?}");
@@ -190,7 +202,7 @@ fn exploring_a_branch_label_shows_everything_the_branch_adds() {
     assert!(screen(&mut edit).iter().any(|l| l.contains("With a body line.")));
 
     // A single commit shows its own message.
-    keys(&mut edit, "qlj\n");
+    keys(&mut edit, "qlj ");
     let s = screen(&mut edit);
     assert!(
         s.iter().any(|l| l.contains("Second on b")) && !s.iter().any(|l| l.contains("Third on b")),
@@ -205,24 +217,49 @@ fn exploring_a_branch_label_shows_everything_the_branch_adds() {
 }
 
 #[test]
-fn m_in_edit_mode_moves_to_a_branch_and_returns_to_editing() {
+fn m_in_edit_mode_checks_out_at_once_and_stays() {
     let r = stack3("a");
     let mut app = app(&r, Mode::Edit);
-    keys(&mut app, "m");
-    assert!(screen(&mut app).iter().any(|l| l.starts_with("MOVE")));
-    // Editing keys are off while picking.
-    keys(&mut app, "dy");
-    assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
-
-    keys(&mut app, "k\n");
+    // Rows: c, b, a, main. On the branch column, one up from `a` is `b`.
+    keys(&mut app, "hkm");
     assert_eq!(r.git.current_branch().unwrap(), "b");
     assert!(!app.quit, "stays in tt e");
-    assert!(!screen(&mut app).iter().any(|l| l.starts_with("MOVE")));
 
-    // Esc cancels without switching or quitting.
-    keys(&mut app, "mk\x1b");
-    assert_eq!(r.git.current_branch().unwrap(), "b");
-    assert!(!app.quit);
-    keys(&mut app, "q");
-    assert!(app.quit);
+    // On the commit column it is the commit that is checked out.
+    let a = r.g(&["rev-parse", "a"]);
+    keys(&mut app, "ljm");
+    assert_eq!(r.git.current_branch(), None);
+    assert_eq!(r.g(&["rev-parse", "HEAD"]), a);
+    assert!(app.msg.contains("detached"));
+
+    // Enter does nothing in tt e; `c` is gone.
+    keys(&mut app, "g\nc");
+    assert!(app.explorer.is_none());
+    assert_eq!(r.g(&["rev-parse", "HEAD"]), a);
+}
+
+#[test]
+fn operations_restack_on_their_own_only_when_they_have_to() {
+    let r = Repo::new();
+    r.branch("a");
+    r.commit("a2.txt", "x\n", "a2");
+    r.branch("b");
+    r.branch("c");
+    r.g(&["checkout", "-q", "b"]);
+    let mut app = app(&r, Mode::Edit);
+    r.commit("b2.txt", "x\n", "b2"); // `c` is now above the restack line
+    app.tick();
+    let c_before = r.g(&["rev-parse", "c"]);
+
+    // Rows: c, (line), b2, b, a2, a, main. Swap a2 and a: all below the line.
+    keys(&mut app, "lGkK");
+    assert_eq!(app.msg, "done (u to undo)");
+    assert_eq!(r.subjects("main..b"), ["a2", "a", "b", "b2"]);
+    assert_eq!(r.g(&["rev-parse", "c"]), c_before, "the stale branch was not touched");
+
+    // Dropping `c`'s commit reaches above the line: restack first, then drop.
+    keys(&mut app, "gdy");
+    assert_eq!(app.msg, "done (u to undo)");
+    assert_eq!(r.subjects("main..c"), ["a2", "a", "b", "b2"]);
+    assert!(!screen(&mut app).iter().any(|l| l.contains("needs restack")));
 }

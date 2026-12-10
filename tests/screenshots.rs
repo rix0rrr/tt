@@ -180,7 +180,7 @@ fn screenshots() {
         app.key(c, &mut NoScreen);
     }
     shot(&mut app, 104, 13, "screenshot-timeline.svg");
-    app.key('\n', &mut NoScreen);
+    app.key(' ', &mut NoScreen);
     app.key('\t', &mut NoScreen);
     for c in "jjjjjjj".chars() {
         app.key(c, &mut NoScreen);

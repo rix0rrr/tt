@@ -65,39 +65,38 @@ enum Prompt {
 
 const HELP: &[&str] = &[
     "j k      move            h l     branch / commit column",
-    "g G      top / bottom    Enter Space  explore: a commit, or on a branch",
-    "                                      label everything that branch adds",
+    "g G      top / bottom    Space   explore: a commit, or on a branch name",
+    "                                 everything that branch adds",
+    "m        check out the selected branch (restacking up to it if it is",
+    "         above the restack line) or commit",
     "J K      move the selected commit or branch down / up",
     "[ ]      shift the selected branch label down / up",
     "R        restack         u       undo last operation",
     "s        squash commit into the one below",
     "w        reword commit   d       drop commit / remove branch from stack",
+    "E        edit the whole stack in your editor (git rebase -i --update-refs)",
     "b        add branch at commit    a  add existing branch to stack",
     "n        rename branch   D       delete unpushed or gone branch",
-    "c        check out branch (restacking up to it if needed)   f  fetch",
-    "m        move: pick a branch like `tt m`, Enter checks it out, Esc cancels",
-    "S        submit to forge I       drop unpublished structure changes",
+    "f        fetch           S       submit to forge",
+    "I        drop unpublished structure changes",
     "r        reload          q Esc   quit / close",
     "",
     "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage",
-    "tt m:     Enter on a branch checks it out and exits. Space explores.",
-    "          Keys that change the stack are off.",
+    "",
     "Column after the branch name, compared with the pushed copy:",
     "  ↑n  n commits not pushed yet     ↓n  n commits on the remote you lack",
     "  ⇅   both: needs a force push     ✗   the remote branch was deleted",
     "A gray label with (merged): merged on the forge, but your local trunk",
     "does not have the merge yet. Fetch (f) and restack (R).",
     "[PR] after a title links to the pull request (in terminals with hyperlinks).",
-    "Branches above the `needs restack` line are stale. Checking one out (c)",
-    "restacks up to it first.",
+    "Branches above the `needs restack` line are stale. An operation that",
+    "reaches up there restacks first.",
 ];
 
 pub struct App {
     git: Git,
     forge: Box<dyn Forge>,
     mode: Mode,
-    /// In move mode because `m` was pressed in `tt e`: go back there afterwards.
-    moving_from_edit: bool,
     pub view: View,
     pub cursor: Cursor,
     pub explorer: Option<Explorer>,
@@ -116,7 +115,6 @@ impl App {
             git,
             forge,
             mode,
-            moving_from_edit: false,
             view: View::default(),
             cursor: Cursor {
                 row: 0,
@@ -251,14 +249,26 @@ impl App {
             }
             return Ok(());
         }
-        self.git.run(&["checkout", "--quiet", &name])?;
+        self.git_visible(&["checkout", "--progress", &name], screen)?;
         self.reload();
         Ok(())
     }
 
-    fn leave_move_mode(&mut self) {
-        self.mode = Mode::Edit;
-        self.moving_from_edit = false;
+    /// Check out what the cursor is on: a branch (restacking up to it if it
+    /// is stale), or a single commit with a detached HEAD.
+    fn checkout_selected(&mut self, screen: &mut dyn Screen) -> Result<()> {
+        let row = self.row().context("nothing selected")?;
+        match (&row.label, row.sha()) {
+            (Some(l), _) if self.cursor.on_branch => self.checkout(l.name.clone(), screen),
+            (_, Some(sha)) => {
+                let sha = sha.to_string();
+                self.git_visible(&["checkout", "--progress", "--detach", &sha], screen)?;
+                self.reload();
+                self.msg = format!("checked out commit {}; HEAD is detached", &sha[..7.min(sha.len())]);
+                Ok(())
+            }
+            _ => bail!("select a branch or a commit"),
+        }
     }
 
     fn open_explorer(&mut self) {
@@ -285,30 +295,68 @@ impl App {
         }
     }
 
-    fn run_op(&mut self, op: Op, screen: &mut dyn Screen) {
+    /// Plan `op` against the stack on screen and run it.
+    fn execute(&self, op: &Op, screen: &mut dyn Screen) -> Result<Outcome> {
+        let stack = self.view.stack.as_ref().context("there is no stack")?;
+        let plan = ops::plan(stack, self.view.layout.as_ref().context("there is no stack")?, op)?;
+        if plan.interactive {
+            screen.suspend();
+        }
+        if plan.rebase.is_some() && !plan.interactive {
+            screen.progress(Some("Rebasing…"));
+        }
+        let mut report = |done: usize, total: usize| screen.progress(Some(&format!("Rebasing: step {done} of {total}…")));
+        let outcome = ops::execute_with_progress(&self.git, self.forge.as_ref(), stack, &plan, &mut report);
+        if plan.interactive {
+            screen.resume();
+        }
+        screen.progress(None);
+        outcome
+    }
+
+    fn run_op(&mut self, mut op: Op, screen: &mut dyn Screen) {
+        let mut restack_stopped = false;
         let result = (|| -> Result<Outcome> {
             if let Some(why) = &self.view.readonly {
                 bail!("{why}");
             }
-            let stack = self.view.stack.as_ref().context("there is no stack")?;
-            let plan = ops::plan(stack, self.view.layout.as_ref().context("there is no stack")?, &op)?;
-            if plan.interactive {
-                screen.suspend();
+            // An operation that reaches above the restack line needs the stack
+            // in order first. Do that for the user rather than send them away.
+            let in_the_way = match (&self.view.stack, &self.view.layout) {
+                (Some(stack), Some(layout)) => ops::needs_restack_first(stack, layout, &op),
+                _ => false,
+            };
+            if in_the_way {
+                if !self.git.is_clean() {
+                    bail!("this needs a restack first, and then a clean working tree: commit or stash your changes");
+                }
+                // Restacking rewrites commits. Each branch keeps its commits in
+                // order, so the one meant is found again by its position.
+                let layout = self.view.layout.as_ref();
+                let position = op.sha_mut().and_then(|sha| layout?.position(sha));
+                if self.execute(&Op::Restack { upto: None }, screen)? == Outcome::RebaseStopped {
+                    restack_stopped = true;
+                    return Ok(Outcome::RebaseStopped);
+                }
+                self.reload();
+                if let (Some(sha), Some(position)) = (op.sha_mut(), position) {
+                    *sha = self
+                        .view
+                        .layout
+                        .as_ref()
+                        .and_then(|l| l.at(&position))
+                        .context("lost track of the commit while restacking")?
+                        .clone();
+                }
             }
-            if plan.rebase.is_some() && !plan.interactive {
-                screen.progress(Some("Rebasing…"));
-            }
-            let mut report = |done: usize, total: usize| screen.progress(Some(&format!("Rebasing: step {done} of {total}…")));
-            let outcome = ops::execute_with_progress(&self.git, self.forge.as_ref(), stack, &plan, &mut report);
-            if plan.interactive {
-                screen.resume();
-            }
-            screen.progress(None);
-            outcome
+            self.execute(&op, screen)
         })();
         self.reload();
         self.msg = match result {
             Ok(Outcome::Done) => "done (u to undo)".into(),
+            Ok(Outcome::RebaseStopped) if restack_stopped => {
+                "the stack had to be restacked first, and that stopped: finish the rebase in another terminal, then repeat".into()
+            }
             Ok(Outcome::RebaseStopped) => "rebase stopped: resolve it in another terminal, then `git rebase --continue`".into(),
             Err(e) => e.to_string(),
         };
@@ -388,6 +436,18 @@ impl App {
         self.msg = result.map(|()| "published".to_string()).unwrap_or_else(|e| e.to_string());
     }
 
+    /// Run a git command that can take a while, showing what it prints on the
+    /// status line as it goes.
+    fn git_visible(&self, args: &[&str], screen: &mut dyn Screen) -> Result<()> {
+        screen.progress(Some(&format!(
+            "git {}…",
+            args.iter().filter(|a| !a.starts_with("--")).copied().collect::<Vec<_>>().join(" ")
+        )));
+        let result = self.git.run_streaming(args, &mut |line| screen.progress(Some(line)));
+        screen.progress(None);
+        result
+    }
+
     fn fetch(&mut self, screen: &mut dyn Screen) -> Result<()> {
         let remotes = self.git.run(&["remote"])?;
         let remote = remotes
@@ -396,23 +456,17 @@ impl App {
             .or(remotes.lines().next())
             .context("there is no remote")?
             .to_string();
-        screen.suspend();
-        let fetched = self.git.interactive(&["fetch", "--prune", &remote], &[]);
-        screen.resume();
-        if !fetched? {
-            bail!("git fetch failed");
-        }
+        self.git_visible(&["fetch", "--progress", "--prune", &remote], screen)?;
+        self.msg = "fetched".into();
         // Fast-forward trunk so that restacking picks up what was merged.
         if let Some(trunk) = self.view.stack.as_ref().map(|s| s.trunk.clone()) {
-            let ok = match self.view.head_branch.as_ref() == Some(&trunk) {
-                true => self.git.ok(&["merge", "--ff-only", "--quiet", &format!("{remote}/{trunk}")]),
-                false => self.git.ok(&["fetch", "--quiet", &remote, &format!("{trunk}:{trunk}")]),
+            let forwarded = match self.view.head_branch.as_ref() == Some(&trunk) {
+                true => self.git_visible(&["merge", "--ff-only", &format!("{remote}/{trunk}")], screen),
+                false => self.git_visible(&["fetch", "--progress", &remote, &format!("{trunk}:{trunk}")], screen),
             };
-            self.msg = if ok {
-                "fetched".into()
-            } else {
-                format!("fetched; {trunk} could not be fast-forwarded")
-            };
+            if forwarded.is_err() {
+                self.msg = format!("fetched; {trunk} could not be fast-forwarded");
+            }
         }
         self.reload();
         Ok(())
@@ -491,19 +545,12 @@ impl App {
                     on_branch: true,
                 };
             }
-            '\n' | ' ' => self.open_explorer(),
+            ' ' => self.open_explorer(),
             'r' => self.reload(),
             '?' => self.prompt = Some(Prompt::Help),
             'q' | '\x1b' => self.quit = true,
-            'c' => {
-                let name = self
-                    .row()
-                    .and_then(|r| r.label.as_ref())
-                    .context("select a row with a branch")?
-                    .name
-                    .clone();
-                self.checkout(name, screen)?;
-            }
+            'm' => self.checkout_selected(screen)?,
+            'E' => self.run_op(Op::Edit, screen),
             'J' | 'K' => {
                 let up = c == 'K';
                 let op = match self.cursor.on_branch {
@@ -598,22 +645,6 @@ impl App {
                     then: Then::Rename(l.name),
                 });
             }
-            'm' if self.mode == Mode::Edit => {
-                // As `tt m`, without leaving: pick a branch, Enter checks it out.
-                self.mode = Mode::Move;
-                self.moving_from_edit = true;
-                let labels = self.label_rows();
-                let own = labels
-                    .iter()
-                    .rev()
-                    .find(|&&i| i <= self.cursor.row)
-                    .or(labels.first())
-                    .context("no branches")?;
-                self.cursor = Cursor {
-                    row: *own,
-                    on_branch: true,
-                };
-            }
             'a' => self.pick_existing()?,
             'f' => self.fetch(screen)?,
             'S' => self.prepare_submit()?,
@@ -686,22 +717,18 @@ impl App {
         // Looking around works as in `tt e`; nothing else does.
         if self.mode == Mode::Move && self.explorer.is_none() {
             match c {
-                '\n' if self.cursor.on_branch => self.try_or_msg(|app| {
-                    let name = app.row().and_then(|r| r.label.as_ref()).context("no branch selected")?.name.clone();
-                    app.checkout(name.clone(), screen)?;
-                    // Stay only if nothing happened, so the reason can be read.
-                    let moved = app.view.head_branch.as_ref() == Some(&name) || app.view.rebase.is_some();
-                    match (moved, app.moving_from_edit) {
-                        (true, true) => app.leave_move_mode(),
-                        (true, false) => app.quit = true,
-                        (false, _) => {}
-                    }
+                '\n' => self.try_or_msg(|app| {
+                    let branch = app
+                        .row()
+                        .and_then(|r| r.label.as_ref())
+                        .filter(|_| app.cursor.on_branch)
+                        .map(|l| l.name.clone());
+                    app.checkout_selected(screen)?;
+                    // Stay only if a branch could not be reached, so the reason can be read.
+                    app.quit = branch.is_none() || app.view.head_branch == branch || app.view.rebase.is_some();
                     Ok(())
                 }),
-                'q' | '\x1b' if self.moving_from_edit => self.leave_move_mode(),
-                'j' | 'k' | 'g' | 'G' | 'h' | 'l' | '\n' | ' ' | 'r' | '?' | 'q' | '\x1b' => {
-                    self.try_or_msg(|app| app.timeline_key(c, screen))
-                }
+                'j' | 'k' | 'g' | 'G' | 'h' | 'l' | ' ' | 'r' | '?' | 'q' | '\x1b' => self.try_or_msg(|app| app.timeline_key(c, screen)),
                 _ => {}
             }
             return;
@@ -740,11 +767,10 @@ impl App {
             Some(ex) => ex.render(body, buf),
         }
         let hints = match (self.mode, &self.explorer) {
-            (Mode::Move, None) if self.moving_from_edit => "MOVE   j/k select   Enter check out branch   Space explore   Esc back",
-            (Mode::Move, None) => "j/k select   Enter check out branch   Space explore   l commits   ? help   q quit",
+            (Mode::Move, None) => "j/k select   Enter check out   Space explore   h/l branch/commit   ? help   q quit",
             (_, Some(ex)) if ex.can_stage() => "Tab focus   j/k move   s stage/unstage   n/N hunk   q close   ? help",
             (_, Some(_)) => "Tab focus   j/k move   n/N hunk   q close   ? help",
-            _ => "j/k move   h/l branch/commit   Enter open   J/K move   R restack   S submit   u undo   ? help   q quit",
+            _ => "j/k move   h/l branch/commit   Space explore   m check out   J/K move   R restack   ? help   q quit",
         };
         let (text, style) = if self.msg.is_empty() {
             (hints, dim)

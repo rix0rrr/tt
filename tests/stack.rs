@@ -448,3 +448,41 @@ fn works_from_a_subdirectory_and_reports_progress() {
 fn relative_start_directory_is_made_absolute() {
     assert!(tt::git::Git::new(".").dir.is_absolute());
 }
+
+#[test]
+fn edit_runs_an_interactive_rebase_over_the_whole_stack() {
+    let r = stack3("b");
+    view(&r);
+    // The "editor": drop the first commit of the todo list (commit `a`).
+    r.g(&["config", "sequence.editor", "sed -i.bak '1s/^pick/drop/'"]);
+    assert_eq!(run(&r, Op::Edit), Outcome::Done);
+    assert_eq!(r.subjects("main..c"), ["b", "c"]);
+    assert_eq!(
+        r.g(&["rev-parse", "a"]),
+        r.g(&["rev-parse", "main"]),
+        "labels followed through --update-refs"
+    );
+    assert_eq!(r.subjects("main..b"), ["b"]);
+    assert_eq!(r.git.current_branch().unwrap(), "b", "back on the branch it started from");
+    let v = view(&r);
+    assert!(stale(&v).is_empty());
+    assert_eq!(v.stack.unwrap().names(), ["a", "b", "c"]);
+
+    ops::undo(&r.git, &NoForge).unwrap();
+    assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
+}
+
+#[test]
+fn streaming_reports_output_and_errors() {
+    let r = stack3("a");
+    let mut seen = vec![];
+    r.git
+        .run_streaming(&["checkout", "--progress", "b"], &mut |l| seen.push(l.to_string()))
+        .unwrap();
+    assert!(seen.iter().any(|l| l.contains("Switched to branch 'b'")), "{seen:?}");
+    let err = r
+        .git
+        .run_streaming(&["checkout", "--progress", "no-such-branch"], &mut |_| {})
+        .unwrap_err();
+    assert!(err.to_string().contains("no-such-branch"), "{err}");
+}

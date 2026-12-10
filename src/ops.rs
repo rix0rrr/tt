@@ -89,6 +89,42 @@ pub enum Op {
         name: String,
         to: String,
     },
+    /// Hand the whole stack to `git rebase -i --update-refs` in the user's editor.
+    Edit,
+}
+
+impl Op {
+    /// The commit the operation is about, if it is about one.
+    pub fn sha_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Op::MoveCommit { sha, .. } | Op::Squash { sha } | Op::Reword { sha } | Op::Drop { sha } | Op::AddBranch { sha, .. } => {
+                Some(sha)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Layout {
+    /// Where a commit is: (branch name, index among the branch's commits).
+    pub fn position(&self, sha: &str) -> Option<(String, usize)> {
+        self.branches
+            .iter()
+            .find_map(|b| Some((b.name.clone(), b.commits.iter().position(|c| c == sha)?)))
+    }
+
+    pub fn at(&self, (branch, index): &(String, usize)) -> Option<&String> {
+        self.branches.iter().find(|b| &b.name == branch)?.commits.get(*index)
+    }
+}
+
+/// The message `plan` fails with when the stale part of the stack is in the way.
+pub const RESTACK_FIRST: &str = "restack first (R)";
+
+/// The operation cannot run until the stack has been restacked. (Operations
+/// that only touch branches below the restack line do not need that.)
+pub fn needs_restack_first(stack: &Stack, layout: &Layout, op: &Op) -> bool {
+    plan(stack, layout, op).is_err_and(|e| e.to_string() == RESTACK_FIRST)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +132,8 @@ pub struct RebasePlan {
     pub onto: String,
     /// The branch git rebases; all others move through `update-ref` lines.
     pub branch: String,
+    /// The todo list tt wrote. Empty: git writes its own with `--update-refs`
+    /// and the user edits it.
     pub todo: String,
 }
 
@@ -310,8 +348,53 @@ pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
         _ => {}
     }
 
-    if layout.first_stale().is_some() {
-        bail!("restack first (R)");
+    if let Op::Edit = op {
+        if layout.first_stale().is_some() {
+            bail!(RESTACK_FIRST);
+        }
+        let (bottom, top) = (
+            layout.branches.first().context("there is no stack")?,
+            layout.branches.last().unwrap(),
+        );
+        // History may come out any way the user likes: let reconcile find the bases.
+        let branches = stack
+            .branches
+            .iter()
+            .map(|b| Branch {
+                name: b.name.clone(),
+                base: String::new(),
+            })
+            .collect();
+        return Ok(Plan {
+            rebase: Some(RebasePlan {
+                onto: bottom.base.clone(),
+                branch: top.name.clone(),
+                todo: String::new(),
+            }),
+            stack: Stack {
+                trunk: stack.trunk.clone(),
+                branches,
+            },
+            interactive: true,
+            ..Default::default()
+        });
+    }
+    if let Some(first) = layout.first_stale() {
+        // Below the restack line the stack is in order. An operation that
+        // stays there can run as it is; the stale branches are left alone.
+        let lower_stack = Stack {
+            trunk: stack.trunk.clone(),
+            branches: stack.branches[..first].to_vec(),
+        };
+        let lower_layout = Layout {
+            onto: layout.onto.clone(),
+            branches: layout.branches[..first].to_vec(),
+        };
+        let Ok(mut p) = plan(&lower_stack, &lower_layout, op) else {
+            bail!(RESTACK_FIRST);
+        };
+        p.stack.branches.extend(stack.branches[first..].iter().cloned());
+        return Ok(p);
     }
     let mut interactive = false;
     match op {
@@ -393,7 +476,15 @@ pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
             let lower: Vec<_> = seq[bi].1.drain(..=ci).collect();
             seq.insert(bi, (name.clone(), lower));
         }
-        _ => unreachable!(),
+        Op::Edit
+        | Op::Restack { .. }
+        | Op::AddExisting { .. }
+        | Op::Remove { .. }
+        | Op::Delete { .. }
+        | Op::DeleteGone { .. }
+        | Op::Rename { .. } => {
+            unreachable!("handled above")
+        }
     }
     Ok(emit(stack, layout, seq, interactive))
 }
@@ -558,16 +649,18 @@ fn apply(
         return Ok(Outcome::Done);
     };
     let todo = git.common_dir()?.join("tt").join("todo");
-    // Add subjects, so the queue reads well in `git status` and in tt's rebase view.
-    let mut annotated = String::new();
-    for l in rb.todo.lines() {
-        let subject = match l.split_once(' ') {
-            Some((cmd, sha)) if cmd != "update-ref" => git.run(&["log", "-1", "--format=%s", sha]).unwrap_or_default(),
-            _ => String::new(),
-        };
-        annotated += &format!("{l} {subject}\n").replace(" \n", "\n");
+    if !rb.todo.is_empty() {
+        // Add subjects, so the queue reads well in `git status` and in tt's rebase view.
+        let mut annotated = String::new();
+        for l in rb.todo.lines() {
+            let subject = match l.split_once(' ') {
+                Some((cmd, sha)) if cmd != "update-ref" => git.run(&["log", "-1", "--format=%s", sha]).unwrap_or_default(),
+                _ => String::new(),
+            };
+            annotated += &format!("{l} {subject}\n").replace(" \n", "\n");
+        }
+        std::fs::write(&todo, annotated)?;
     }
-    std::fs::write(&todo, annotated)?;
     state::save_json(
         git,
         "op.json",
@@ -584,7 +677,15 @@ fn apply(
     // git appends the todo file's path to this command.
     let editor = format!("cp '{}'", todo.display().to_string().replace('\'', r"'\''"));
     let args = ["rebase", "-i", "--onto", &rb.onto, &rb.onto, &rb.branch];
-    let failure = if plan.interactive {
+    let failure = if rb.todo.is_empty() {
+        // The user's own editor, on git's own todo list for the whole stack.
+        // Start from the top branch: `--update-refs` leaves out a branch that
+        // is checked out when the list is written, and it must not be one
+        // from the middle of the stack.
+        git.run(&["checkout", "--quiet", &rb.branch])?;
+        let args = ["rebase", "-i", "--update-refs", "--onto", &rb.onto, &rb.onto];
+        (!git.interactive(&args, &[])?).then(|| "the rebase did not run".to_string())
+    } else if plan.interactive {
         (!git.interactive(&args, &[("GIT_SEQUENCE_EDITOR", &editor)])?).then(|| "git rebase failed".to_string())
     } else {
         // git keeps its position in these two files while it works.
@@ -892,6 +993,58 @@ mod tests {
         assert_eq!(p.checkout.as_deref(), Some("b"));
         assert_eq!(p.stack.branches[2].base, "b2", "c keeps its old base and stays stale");
         assert!(plan(&s, &l, &Op::Restack { upto: Some("a".into()) }).is_err());
+    }
+
+    #[test]
+    fn operations_below_the_restack_line_need_no_restack() {
+        let (mut s, mut l) = fixture();
+        s.branches.push(Branch {
+            name: "c".into(),
+            base: "b2old".into(),
+        });
+        l.branches.push(LBranch {
+            name: "c".into(),
+            base: "b2old".into(),
+            tip: "c1".into(),
+            commits: vec!["c1".into()],
+        });
+        // `c` is stale; `a` and `b` are fine.
+        let p = plan(
+            &s,
+            &l,
+            &Op::MoveCommit {
+                sha: "a1".into(),
+                up: true,
+            },
+        )
+        .unwrap();
+        let rb = p.rebase.unwrap();
+        assert_eq!(
+            (rb.branch.as_str(), rb.todo.as_str()),
+            ("b", "pick a2\npick a1\nupdate-ref refs/heads/a\npick b1\npick b2\n")
+        );
+        assert_eq!(p.stack.names(), ["a", "b", "c"]);
+        assert_eq!(p.stack.branches[2].base, "b2old", "the stale branch is left exactly as it was");
+
+        // Anything that reaches into the stale part has to wait for a restack.
+        for op in [
+            Op::Drop { sha: "c1".into() },
+            Op::MoveCommit {
+                sha: "b2".into(),
+                up: true,
+            },
+            Op::Edit,
+        ] {
+            assert!(needs_restack_first(&s, &l, &op), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn edit_hands_the_whole_stack_to_git() {
+        let p = run(Op::Edit);
+        let rb = p.rebase.unwrap();
+        assert_eq!((rb.onto.as_str(), rb.branch.as_str(), rb.todo.as_str()), ("t", "b", ""));
+        assert!(p.interactive);
     }
 
     #[test]
