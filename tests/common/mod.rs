@@ -33,7 +33,10 @@ impl Repo {
         unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null") };
         unsafe { std::env::set_var("GIT_CONFIG_NOSYSTEM", "1") };
         let dir = TempDir::new().unwrap();
-        let repo = Repo { git: Git::new(dir.path()), dir };
+        let repo = Repo {
+            git: Git::new(dir.path()),
+            dir,
+        };
         repo.g(&["init", "-q", "-b", "main"]);
         repo.g(&["config", "user.name", "t"]);
         repo.g(&["config", "user.email", "t@t"]);
@@ -69,13 +72,23 @@ impl Repo {
 
     /// Subjects of `range`, oldest first.
     pub fn subjects(&self, range: &str) -> Vec<String> {
-        self.g(&["log", "--reverse", "--format=%s", range]).lines().map(String::from).collect()
+        self.g(&["log", "--reverse", "--format=%s", range])
+            .lines()
+            .map(String::from)
+            .collect()
     }
 
     /// Clone to a bare "origin" and push all branches there.
     pub fn with_origin(&self) -> TempDir {
         let origin = TempDir::new().unwrap();
-        assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(origin.path()).status().unwrap().success());
+        assert!(
+            Command::new("git")
+                .args(["init", "-q", "--bare"])
+                .arg(origin.path())
+                .status()
+                .unwrap()
+                .success()
+        );
         self.g(&["remote", "add", "origin", origin.path().to_str().unwrap()]);
         self.g(&["push", "-q", "-u", "origin", "--all"]);
         origin

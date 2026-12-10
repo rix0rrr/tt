@@ -38,15 +38,27 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
         if let Some(rest) = l.strip_prefix("diff --git ") {
             // `a/x b/x`; refined below by the ---/+++/rename lines.
             let path = rest.split_once(" b/").map(|(_, p)| p).unwrap_or(rest).to_string();
-            files.push(FileDiff { path, status: 'M', header: vec![l.to_string()], ..Default::default() });
+            files.push(FileDiff {
+                path,
+                status: 'M',
+                header: vec![l.to_string()],
+                ..Default::default()
+            });
             continue;
         }
         let Some(f) = files.last_mut() else { continue };
         if l.starts_with("@@") {
-            f.hunks.push(Hunk { header: l.to_string(), lines: vec![] });
+            f.hunks.push(Hunk {
+                header: l.to_string(),
+                lines: vec![],
+            });
         } else if let Some(h) = f.hunks.last_mut() {
             let kind = l.chars().next().unwrap_or(' ');
-            h.lines.push(Line { kind, text: l.get(1..).unwrap_or("").to_string(), spans: vec![] });
+            h.lines.push(Line {
+                kind,
+                text: l.get(1..).unwrap_or("").to_string(),
+                spans: vec![],
+            });
         } else {
             f.header.push(l.to_string());
             if l.starts_with("new file mode") {
@@ -73,7 +85,15 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
 
 /// Split into words, whitespace runs and single punctuation characters.
 fn tokens(s: &str) -> Vec<&str> {
-    let class = |c: char| if c.is_alphanumeric() || c == '_' { 0 } else if c.is_whitespace() { 1 } else { 2 };
+    let class = |c: char| {
+        if c.is_alphanumeric() || c == '_' {
+            0
+        } else if c.is_whitespace() {
+            1
+        } else {
+            2
+        }
+    };
     let mut out = vec![];
     let mut start = 0;
     let mut prev: Option<char> = None;
@@ -246,7 +266,15 @@ Binary files /dev/null and b/img.png differ
     fn parses_files_statuses_and_hunks() {
         let files = parse(DIFF);
         let summary: Vec<(&str, char, usize)> = files.iter().map(|f| (f.path.as_str(), f.status, f.hunks.len())).collect();
-        assert_eq!(summary, [("src/a.rs", 'M', 2), ("new name.txt", 'R', 0), ("gone.txt", 'D', 1), ("img.png", 'A', 0)]);
+        assert_eq!(
+            summary,
+            [
+                ("src/a.rs", 'M', 2),
+                ("new name.txt", 'R', 0),
+                ("gone.txt", 'D', 1),
+                ("img.png", 'A', 0)
+            ]
+        );
         assert_eq!(files[1].old_path.as_deref(), Some("old.txt"));
         assert!(files[3].binary);
     }

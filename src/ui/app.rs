@@ -1,0 +1,750 @@
+//! `tt e` and `tt m`: event loop, key handling, prompts.
+
+use super::explorer::{Explorer, Focus};
+use super::timeline::{self, Cursor};
+use crate::diff::Source;
+use crate::forge::{Forge, SubmitPlan};
+use crate::git::Git;
+use crate::model::{self, Kind, Label, Row, View};
+use crate::ops::{self, Op, Outcome};
+use crate::state::{self, Branch, Stack};
+use anyhow::{Context, Result, bail};
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::widgets::{Block, Clear, Paragraph, Widget};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mode {
+    Edit,
+    /// Pick a branch, check it out, exit.
+    Move,
+}
+
+/// Hands the terminal to another program (editor, gh) and takes it back.
+pub trait Screen {
+    fn suspend(&mut self);
+    fn resume(&mut self);
+}
+
+enum Then {
+    AddBranch(String),
+    Rename(String),
+}
+
+enum Action {
+    Op(Op),
+    Submit(SubmitPlan),
+}
+
+enum Prompt {
+    Input {
+        title: String,
+        buf: String,
+        then: Then,
+    },
+    Confirm {
+        lines: Vec<String>,
+        then: Action,
+    },
+    /// Choose an existing branch to insert into the stack at index `at`.
+    Pick {
+        items: Vec<String>,
+        idx: usize,
+        at: usize,
+    },
+    Help,
+}
+
+const HELP: &[&str] = &[
+    "j k      move            h l     branch / commit column",
+    "g G      top / bottom    Enter   open commit explorer",
+    "J K      move the selected commit or branch down / up",
+    "[ ]      shift the selected branch label down / up",
+    "R        restack         u       undo last operation",
+    "s        squash commit into the one below",
+    "w        reword commit   d       drop commit / remove branch from stack",
+    "b        add branch at commit    a  add existing branch to stack",
+    "n        rename branch   D       delete unpushed or gone branch",
+    "c        check out branch        f  fetch",
+    "S        submit to forge I       take the forge's stack",
+    "r        reload          q Esc   quit / close",
+    "",
+    "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage",
+    "Markers:  ⟳ needs restack  ↑ ↓ ahead/behind  ⇅ diverged  ✗ upstream gone",
+];
+
+pub struct App {
+    git: Git,
+    forge: Box<dyn Forge>,
+    mode: Mode,
+    pub view: View,
+    pub cursor: Cursor,
+    pub explorer: Option<Explorer>,
+    pub msg: String,
+    prompt: Option<Prompt>,
+    fingerprint: String,
+    pub quit: bool,
+}
+
+impl App {
+    pub fn new(git: Git, forge: Box<dyn Forge>, mode: Mode) -> App {
+        let mut app = App {
+            git,
+            forge,
+            mode,
+            view: View::default(),
+            cursor: Cursor {
+                row: 0,
+                on_branch: mode == Mode::Move,
+            },
+            explorer: None,
+            msg: String::new(),
+            prompt: None,
+            fingerprint: String::new(),
+            quit: false,
+        };
+        app.reload();
+        app.cursor.row = app
+            .view
+            .rows
+            .iter()
+            .position(|r| r.label.as_ref().is_some_and(|l| l.current))
+            .unwrap_or(0);
+        app
+    }
+
+    /// Cheap summary of everything the view depends on.
+    fn fingerprint(&self) -> String {
+        let g = |args: &[&str]| self.git.run(args).unwrap_or_default();
+        let rebase = self
+            .git
+            .rebase_dir()
+            .map(|d| crate::git::read(&d.join("done")).unwrap_or_default().len());
+        format!(
+            "{}\n{}\n{}\n{rebase:?}",
+            g(&["rev-parse", "HEAD"]),
+            g(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]),
+            g(&["status", "--porcelain"])
+        )
+    }
+
+    pub fn reload(&mut self) {
+        match model::load(&self.git, self.forge.as_ref()) {
+            Ok(v) => self.view = v,
+            Err(e) => self.msg = e.to_string(),
+        }
+        self.cursor.row = self.cursor.row.min(self.view.rows.len().saturating_sub(1));
+        if let Some(ex) = &mut self.explorer
+            && (ex.reload(&self.git).is_err() || (ex.can_stage() && ex.files.is_empty()))
+        {
+            self.explorer = None;
+        }
+        self.fingerprint = self.fingerprint();
+    }
+
+    /// Called once a second: follow what happens in other terminals.
+    pub fn tick(&mut self) {
+        if self.fingerprint() != self.fingerprint {
+            self.reload();
+        }
+    }
+
+    fn row(&self) -> Option<&Row> {
+        self.view.rows.get(self.cursor.row)
+    }
+
+    fn sel_commit(&self) -> Result<String> {
+        match self.row() {
+            Some(Row {
+                kind: Kind::Commit(c),
+                phase: None,
+                ..
+            }) if !self.cursor.on_branch => Ok(c.sha.clone()),
+            _ => bail!("select a commit first (l)"),
+        }
+    }
+
+    fn sel_branch(&self) -> Result<Label> {
+        match self.row() {
+            Some(Row {
+                label: Some(l),
+                branch: Some(_),
+                ..
+            }) if self.cursor.on_branch => Ok(l.clone()),
+            _ => bail!("select a branch first (h)"),
+        }
+    }
+
+    fn label_rows(&self) -> Vec<usize> {
+        self.view
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.label.is_some())
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn step(&mut self, down: bool) {
+        let last = self.view.rows.len().saturating_sub(1);
+        self.cursor.row = if self.cursor.on_branch {
+            let labels = self.label_rows();
+            let next = match down {
+                true => labels.iter().find(|&&i| i > self.cursor.row),
+                false => labels.iter().rev().find(|&&i| i < self.cursor.row),
+            };
+            *next.unwrap_or(&self.cursor.row)
+        } else if down {
+            (self.cursor.row + 1).min(last)
+        } else {
+            self.cursor.row.saturating_sub(1)
+        };
+    }
+
+    fn open_explorer(&mut self) {
+        let source = match self.row().map(|r| &r.kind) {
+            Some(Kind::Commit(c)) | Some(Kind::Trunk(c)) => Source::Commit(c.sha.clone()),
+            Some(Kind::WorkingCopy(_)) => Source::WorkingCopy,
+            Some(Kind::Staged(_)) => Source::Staged,
+            _ => return,
+        };
+        let focus = self.explorer.as_ref().map_or(Focus::Files, |e| e.focus);
+        match Explorer::open(&self.git, source) {
+            Ok(mut e) => {
+                e.focus = focus;
+                self.explorer = Some(e);
+            }
+            Err(e) => self.msg = e.to_string(),
+        }
+    }
+
+    fn run_op(&mut self, op: Op, screen: &mut dyn Screen) {
+        let result = (|| -> Result<Outcome> {
+            if let Some(why) = &self.view.readonly {
+                bail!("{why}");
+            }
+            let stack = self.view.stack.as_ref().context("there is no stack")?;
+            let plan = ops::plan(stack, self.view.layout.as_ref().context("there is no stack")?, &op)?;
+            if plan.interactive {
+                screen.suspend();
+            }
+            let outcome = ops::execute(&self.git, stack, &plan);
+            if plan.interactive {
+                screen.resume();
+            }
+            outcome
+        })();
+        self.reload();
+        self.msg = match result {
+            Ok(Outcome::Done) => "done (u to undo)".into(),
+            Ok(Outcome::RebaseStopped) => "rebase stopped: resolve it in another terminal, then `git rebase --continue`".into(),
+            Err(e) => e.to_string(),
+        };
+        // Keep the cursor on the branch that was acted on.
+        let name = match &op {
+            Op::MoveBranch { name, .. } | Op::ShiftLabel { name, .. } | Op::AddBranch { name, .. } | Op::Rename { to: name, .. } => name,
+            _ => return,
+        };
+        if let Some(i) = self
+            .view
+            .rows
+            .iter()
+            .position(|r| r.label.as_ref().is_some_and(|l| &l.name == name))
+        {
+            self.cursor = Cursor { row: i, on_branch: true };
+        }
+    }
+
+    fn try_or_msg(&mut self, f: impl FnOnce(&mut App) -> Result<()>) {
+        if let Err(e) = f(self) {
+            self.msg = e.to_string();
+        }
+    }
+
+    fn confirm(&mut self, question: String, op: Op) {
+        self.prompt = Some(Prompt::Confirm {
+            lines: vec![question, String::new(), "y: yes    any other key: cancel".into()],
+            then: Action::Op(op),
+        });
+    }
+
+    fn prepare_submit(&mut self) -> Result<()> {
+        let stack = self.view.stack.as_ref().context("there is no stack")?;
+        let layout = self.view.layout.as_ref().context("there is no stack")?;
+        if layout.first_stale().is_some() {
+            bail!("restack first (R)");
+        }
+        if let Some(b) = layout.branches.iter().find(|b| b.commits.is_empty()) {
+            bail!("{} has no commits; the forge would close its pull request", b.name);
+        }
+        if !self.view.head_branch.as_ref().is_some_and(|b| stack.index_of(b).is_some()) {
+            bail!("check out a branch of the stack first (c)");
+        }
+        let plan = self.forge.plan_submit(&self.git, stack)?;
+        if plan.moves_checkout && !self.git.is_clean() {
+            bail!("commit or stash your changes first: publishing moves the checkout");
+        }
+        let mut lines = vec!["Publish this stack? These commands will run:".to_string(), String::new()];
+        lines.extend(plan.commands.iter().map(|c| format!("  {}", c.join(" "))));
+        if plan.replaces_remote {
+            lines.extend([
+                String::new(),
+                "The stack on the forge is deleted and recreated. Pull requests are kept.".into(),
+            ]);
+        }
+        lines.extend([String::new(), "y: run    any other key: cancel".into()]);
+        self.prompt = Some(Prompt::Confirm {
+            lines,
+            then: Action::Submit(plan),
+        });
+        Ok(())
+    }
+
+    fn submit(&mut self, plan: &SubmitPlan, screen: &mut dyn Screen) {
+        screen.suspend();
+        let result = self.forge.submit(&self.git, plan);
+        println!(
+            "\n{}\nPress Enter to return to tt.",
+            match &result {
+                Ok(()) => "Published.".to_string(),
+                Err(e) => format!("Failed: {e}"),
+            }
+        );
+        let _ = std::io::stdin().read_line(&mut String::new());
+        screen.resume();
+        self.reload();
+        self.msg = result.map(|()| "published".to_string()).unwrap_or_else(|e| e.to_string());
+    }
+
+    fn fetch(&mut self, screen: &mut dyn Screen) -> Result<()> {
+        let remotes = self.git.run(&["remote"])?;
+        let remote = remotes
+            .lines()
+            .find(|r| *r == "origin")
+            .or(remotes.lines().next())
+            .context("there is no remote")?
+            .to_string();
+        screen.suspend();
+        let fetched = self.git.interactive(&["fetch", "--prune", &remote], &[]);
+        screen.resume();
+        if !fetched? {
+            bail!("git fetch failed");
+        }
+        // Fast-forward trunk so that restacking picks up what was merged.
+        if let Some(trunk) = self.view.stack.as_ref().map(|s| s.trunk.clone()) {
+            let ok = match self.view.head_branch.as_ref() == Some(&trunk) {
+                true => self.git.ok(&["merge", "--ff-only", "--quiet", &format!("{remote}/{trunk}")]),
+                false => self.git.ok(&["fetch", "--quiet", &remote, &format!("{trunk}:{trunk}")]),
+            };
+            self.msg = if ok {
+                "fetched".into()
+            } else {
+                format!("fetched; {trunk} could not be fast-forwarded")
+            };
+        }
+        self.reload();
+        Ok(())
+    }
+
+    fn import(&mut self) -> Result<()> {
+        let mut names = self.view.stack.as_ref().map(|s| s.names()).unwrap_or_default();
+        names.extend(self.view.head_branch.clone());
+        let theirs = names
+            .iter()
+            .find_map(|n| self.forge.import(&self.git, n).unwrap_or(None))
+            .context("the forge has no stack for these branches")?;
+        state::save_stack(&self.git, &theirs, self.view.stack.as_ref().unwrap_or(&Stack::default()))?;
+        self.reload();
+        self.msg = "took the forge's stack".into();
+        Ok(())
+    }
+
+    fn pick_existing(&mut self) -> Result<()> {
+        let stack = self.view.stack.clone().unwrap_or_else(|| Stack {
+            trunk: state::detect_trunk(&self.git),
+            branches: vec![],
+        });
+        let items: Vec<String> = self
+            .git
+            .local_branches()?
+            .into_iter()
+            .filter(|b| *b != stack.trunk && stack.index_of(b).is_none())
+            .collect();
+        if items.is_empty() {
+            bail!("every local branch is already in the stack");
+        }
+        // Insert above the branch under the cursor (above trunk: at the bottom).
+        let at = self.row().and_then(|r| r.branch).map_or(0, |i| i + 1);
+        self.prompt = Some(Prompt::Pick { items, idx: 0, at });
+        Ok(())
+    }
+
+    fn add_existing(&mut self, name: String, at: usize, screen: &mut dyn Screen) -> Result<()> {
+        if self.view.stack.is_some() {
+            self.run_op(Op::AddExisting { name, at }, screen);
+            return Ok(());
+        }
+        let stack = Stack {
+            trunk: state::detect_trunk(&self.git),
+            branches: vec![Branch { name, base: String::new() }],
+        };
+        state::save_stack(&self.git, &stack, &Stack::default())?;
+        self.reload();
+        Ok(())
+    }
+
+    fn timeline_key(&mut self, c: char, screen: &mut dyn Screen) -> Result<()> {
+        match c {
+            'j' => self.step(true),
+            'k' => self.step(false),
+            'g' => self.cursor.row = 0,
+            'G' => self.cursor.row = self.view.rows.len().saturating_sub(1),
+            'l' => self.cursor.on_branch = false,
+            'h' => {
+                // Go to the label of the branch this row belongs to.
+                let labels = self.label_rows();
+                let own = labels
+                    .iter()
+                    .rev()
+                    .find(|&&i| i <= self.cursor.row)
+                    .or(labels.first())
+                    .context("no branches")?;
+                self.cursor = Cursor {
+                    row: *own,
+                    on_branch: true,
+                };
+            }
+            '\n' => self.open_explorer(),
+            'r' => self.reload(),
+            '?' => self.prompt = Some(Prompt::Help),
+            'q' | '\x1b' => self.quit = true,
+            'c' => {
+                let name = self
+                    .row()
+                    .and_then(|r| r.label.as_ref())
+                    .context("select a row with a branch")?
+                    .name
+                    .clone();
+                self.git.run(&["checkout", "--quiet", &name])?;
+                self.reload();
+            }
+            'J' | 'K' => {
+                let up = c == 'K';
+                let op = match self.cursor.on_branch {
+                    true => Op::MoveBranch {
+                        name: self.sel_branch()?.name,
+                        up,
+                    },
+                    false => Op::MoveCommit {
+                        sha: self.sel_commit()?,
+                        up,
+                    },
+                };
+                // Follow a moved commit: one row over, where its subject now is.
+                let moved = match (self.cursor.on_branch, self.row().map(|r| &r.kind)) {
+                    (false, Some(Kind::Commit(c))) => Some(c.subject.clone()),
+                    _ => None,
+                };
+                let before = self.cursor.row;
+                self.run_op(op, screen);
+                let target = if up { before.saturating_sub(1) } else { before + 1 };
+                if let (Some(subject), Some(Kind::Commit(c))) = (moved, self.view.rows.get(target).map(|r| &r.kind))
+                    && c.subject == subject
+                {
+                    self.cursor.row = target;
+                }
+            }
+            '[' | ']' => self.run_op(
+                Op::ShiftLabel {
+                    name: self.sel_branch()?.name,
+                    up: c == ']',
+                },
+                screen,
+            ),
+            'R' => self.run_op(Op::Restack, screen),
+            's' => self.run_op(Op::Squash { sha: self.sel_commit()? }, screen),
+            'w' => self.run_op(Op::Reword { sha: self.sel_commit()? }, screen),
+            'u' => {
+                ops::undo(&self.git)?;
+                self.reload();
+                self.msg = "undone".into();
+            }
+            'd' if self.cursor.on_branch => {
+                let name = self.sel_branch()?.name;
+                self.confirm(
+                    format!("Remove {name} from the stack? The git branch is kept."),
+                    Op::Remove { name },
+                );
+            }
+            'd' => {
+                let sha = self.sel_commit()?;
+                self.confirm(format!("Drop commit {}?", &sha[..7.min(sha.len())]), Op::Drop { sha });
+            }
+            'D' => {
+                let l = self.sel_branch()?;
+                match (l.gone, l.pushed) {
+                    (true, _) => self.confirm(
+                        format!(
+                            "{} is gone upstream. Delete it? Restacking then drops its commits from the branches above.",
+                            l.name
+                        ),
+                        Op::DeleteGone { name: l.name },
+                    ),
+                    (_, false) => self.confirm(
+                        format!(
+                            "Delete branch {}? Its commits go to the branch above; on the top branch they are left unreferenced.",
+                            l.name
+                        ),
+                        Op::Delete { name: l.name },
+                    ),
+                    _ => bail!("{} is pushed; delete it with git if you mean to", l.name),
+                }
+            }
+            'b' => {
+                let sha = self.sel_commit()?;
+                let stack = self.view.stack.as_ref().context("there is no stack")?;
+                let stem = self.view.head_branch.clone().or(stack.names().pop()).unwrap_or_default();
+                let buf = ops::suggest_name(&stem, &self.git.local_branches()?);
+                self.prompt = Some(Prompt::Input {
+                    title: "New branch at this commit".into(),
+                    buf,
+                    then: Then::AddBranch(sha),
+                });
+            }
+            'n' => {
+                let l = self.sel_branch()?;
+                if l.pushed {
+                    bail!("{} is pushed; its name is locked", l.name);
+                }
+                self.prompt = Some(Prompt::Input {
+                    title: format!("Rename {}", l.name),
+                    buf: l.name.clone(),
+                    then: Then::Rename(l.name),
+                });
+            }
+            'a' => self.pick_existing()?,
+            'f' => self.fetch(screen)?,
+            'S' => self.prepare_submit()?,
+            'I' => self.import()?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn prompt_key(&mut self, c: char, screen: &mut dyn Screen) {
+        match self.prompt.take() {
+            Some(Prompt::Input { title, mut buf, then }) => match c {
+                '\x1b' => {}
+                '\n' if !buf.is_empty() => match then {
+                    Then::AddBranch(sha) => self.run_op(Op::AddBranch { sha, name: buf }, screen),
+                    Then::Rename(name) if name != buf => self.run_op(Op::Rename { name, to: buf }, screen),
+                    Then::Rename(_) => {}
+                },
+                _ => {
+                    match c {
+                        '\x08' => drop(buf.pop()),
+                        c if !c.is_control() && !c.is_whitespace() => buf.push(c),
+                        _ => {}
+                    }
+                    self.prompt = Some(Prompt::Input { title, buf, then });
+                }
+            },
+            Some(Prompt::Confirm { then, .. }) if c == 'y' => match then {
+                Action::Op(op) => self.run_op(op, screen),
+                Action::Submit(plan) => self.submit(&plan, screen),
+            },
+            Some(Prompt::Pick { items, idx, at }) => match c {
+                '\x1b' | 'q' => {}
+                '\n' => {
+                    let name = items[idx].clone();
+                    self.try_or_msg(|app| app.add_existing(name, at, screen));
+                }
+                _ => {
+                    let idx = match c {
+                        'j' => (idx + 1).min(items.len() - 1),
+                        'k' => idx.saturating_sub(1),
+                        _ => idx,
+                    };
+                    self.prompt = Some(Prompt::Pick { items, idx, at });
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// Keys arrive as chars: Enter is '\n', Esc '\x1b', Tab '\t', Backspace '\x08'.
+    pub fn key(&mut self, c: char, screen: &mut dyn Screen) {
+        if self.prompt.is_some() {
+            return self.prompt_key(c, screen);
+        }
+        self.msg.clear();
+        if self.mode == Mode::Move {
+            match c {
+                'j' | 'k' => self.step(c == 'j'),
+                'q' | '\x1b' => self.quit = true,
+                '\n' => self.try_or_msg(|app| {
+                    let name = app.row().and_then(|r| r.label.as_ref()).context("no branch selected")?.name.clone();
+                    app.git.run(&["checkout", "--quiet", &name])?;
+                    app.quit = true;
+                    Ok(())
+                }),
+                _ => {}
+            }
+            return;
+        }
+        let Some(focus) = self.explorer.as_ref().map(|e| e.focus) else {
+            return self.try_or_msg(|app| app.timeline_key(c, screen));
+        };
+        match (c, focus) {
+            ('q' | '\x1b', _) => self.explorer = None,
+            ('?', _) => self.prompt = Some(Prompt::Help),
+            ('r', _) => self.reload(),
+            ('\t', _) => {
+                let next = match focus {
+                    Focus::Timeline => Focus::Files,
+                    Focus::Files => Focus::Diff,
+                    Focus::Diff => Focus::Timeline,
+                };
+                self.explorer.as_mut().unwrap().focus = next;
+            }
+            ('j' | 'k', Focus::Timeline) => {
+                self.cursor.on_branch = false;
+                self.step(c == 'j');
+                self.open_explorer();
+            }
+            _ => {
+                let git = self.git.clone();
+                match self.explorer.as_mut().unwrap().key(&git, c) {
+                    Ok(true) => self.reload(),
+                    Ok(false) => {}
+                    Err(e) => self.msg = e.to_string(),
+                }
+            }
+        }
+    }
+
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
+        let notes = self.view.notes.len() as u16;
+        for (i, n) in self.view.notes.iter().enumerate() {
+            buf.set_stringn(area.x, area.y + i as u16, n, area.width as usize, Style::new().fg(Color::Yellow));
+        }
+        let body = Rect {
+            y: area.y + notes,
+            height: area.height.saturating_sub(notes + 1),
+            ..area
+        };
+        let dim = Style::new().add_modifier(Modifier::DIM);
+        match &mut self.explorer {
+            None => timeline::render(&self.view, Some(self.cursor), body, buf),
+            Some(ex) => {
+                // Small timeline on top, explorer below a rule.
+                let th = (self.view.rows.len() as u16).clamp(1, 7).min(body.height / 3);
+                let cursor = Cursor {
+                    row: self.cursor.row,
+                    on_branch: false,
+                };
+                timeline::render(&self.view, Some(cursor), Rect { height: th, ..body }, buf);
+                buf.set_string(body.x, body.y + th, "─".repeat(body.width as usize), dim);
+                ex.render(
+                    Rect {
+                        y: body.y + th + 1,
+                        height: body.height.saturating_sub(th + 1),
+                        ..body
+                    },
+                    buf,
+                );
+            }
+        }
+        let hints = match (self.mode, &self.explorer) {
+            (Mode::Move, _) => "j/k select   Enter check out   q quit",
+            (_, Some(ex)) if ex.can_stage() => "Tab focus   j/k move   s stage/unstage   n/N hunk   q close   ? help",
+            (_, Some(_)) => "Tab focus   j/k move   n/N hunk   q close   ? help",
+            _ => "j/k move   h/l branch/commit   Enter open   J/K move   R restack   S submit   u undo   ? help   q quit",
+        };
+        let (text, style) = if self.msg.is_empty() {
+            (hints, dim)
+        } else {
+            (self.msg.as_str(), Style::new().fg(Color::Yellow))
+        };
+        buf.set_stringn(area.x, area.y + area.height.saturating_sub(1), text, area.width as usize, style);
+
+        let (title, lines): (&str, Vec<String>) = match &self.prompt {
+            None => return,
+            Some(Prompt::Help) => ("Keys", HELP.iter().map(|s| s.to_string()).collect()),
+            Some(Prompt::Confirm { lines, .. }) => ("Confirm", lines.clone()),
+            Some(Prompt::Input { title, buf, .. }) => (
+                title.as_str(),
+                vec![format!("{buf}█"), String::new(), "Enter: ok    Esc: cancel".into()],
+            ),
+            Some(Prompt::Pick { items, idx, .. }) => (
+                "Add branch to stack",
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| format!("{} {b}", if i == *idx { ">" } else { " " }))
+                    .collect(),
+            ),
+        };
+        let w = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(0).max(title.len()) as u16 + 4).min(area.width);
+        let h = (lines.len() as u16 + 2).min(area.height);
+        let popup = Rect {
+            x: area.x + (area.width - w) / 2,
+            y: area.y + (area.height - h) / 2,
+            width: w,
+            height: h,
+        };
+        Clear.render(popup, buf);
+        Paragraph::new(lines.join("\n"))
+            .block(Block::bordered().title(title))
+            .render(popup, buf);
+    }
+}
+
+struct Terminal(ratatui::DefaultTerminal);
+
+impl Screen for Terminal {
+    fn suspend(&mut self) {
+        ratatui::restore();
+    }
+    fn resume(&mut self) {
+        self.0 = ratatui::init();
+    }
+}
+
+pub fn run(git: Git, forge: Box<dyn Forge>, mode: Mode) -> Result<()> {
+    let mut app = App::new(git, forge, mode);
+    let mut term = Terminal(ratatui::init());
+    let result = (|| -> Result<()> {
+        while !app.quit {
+            term.0.draw(|f| app.render(f.area(), f.buffer_mut()))?;
+            if !event::poll(Duration::from_secs(1))? {
+                app.tick();
+                continue;
+            }
+            let Event::Key(k) = event::read()? else { continue };
+            if k.kind != KeyEventKind::Press {
+                continue;
+            }
+            let c = match k.code {
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
+                KeyCode::Char(c) => c,
+                KeyCode::Enter => '\n',
+                KeyCode::Esc => '\x1b',
+                KeyCode::Tab => '\t',
+                KeyCode::Backspace => '\x08',
+                KeyCode::Down => 'j',
+                KeyCode::Up => 'k',
+                KeyCode::Left => 'h',
+                KeyCode::Right => 'l',
+                _ => continue,
+            };
+            app.key(c, &mut term);
+        }
+        Ok(())
+    })();
+    ratatui::restore();
+    result
+}

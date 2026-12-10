@@ -5,7 +5,11 @@ use crate::git::{Git, read};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     /// A commit-carrying command (pick, squash, reword, ...).
-    Commit { cmd: String, sha: String, subject: String },
+    Commit {
+        cmd: String,
+        sha: String,
+        subject: String,
+    },
     UpdateRef(String),
     Other(String),
 }
@@ -71,8 +75,16 @@ mod tests {
         assert_eq!(
             items,
             [
-                Item::Commit { cmd: "pick".into(), sha: "abc123".into(), subject: "Add thing".into() },
-                Item::Commit { cmd: "pick".into(), sha: "def456".into(), subject: "Other thing".into() },
+                Item::Commit {
+                    cmd: "pick".into(),
+                    sha: "abc123".into(),
+                    subject: "Add thing".into()
+                },
+                Item::Commit {
+                    cmd: "pick".into(),
+                    sha: "def456".into(),
+                    subject: "Other thing".into()
+                },
                 Item::UpdateRef("feat-1".into()),
                 Item::Other("exec make".into()),
             ]

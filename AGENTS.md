@@ -59,7 +59,10 @@ All four must be clean before a commit.
 - Tests must not depend on the user's git config: the helper sets
   `user.name`, `user.email`, `init.defaultBranch` and
   `GIT_CONFIG_GLOBAL=/dev/null`.
-- UI tests render to ratatui's `TestBackend` and assert on the buffer text.
+- UI tests render into a ratatui `Buffer` and assert on its text. `App::key`
+  takes plain chars and a `Screen`, so tests drive it without a terminal.
+- A test that needs the stack to be known before history diverges calls
+  `view()` first, as a user would have run `tt` once.
 - Tests never call `gh` or the network. Experiments against GitHub are
   manual, use a scratch repository, and clean up after themselves. `forge/github.rs` is tested against
   fixture files.

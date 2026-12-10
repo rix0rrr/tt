@@ -47,7 +47,10 @@ struct GhPr {
 impl GhStack {
     /// gh keeps merged branches in its list; tt drops them.
     fn active(&self) -> Vec<&GhBranch> {
-        self.branches.iter().filter(|b| !b.pull_request.as_ref().is_some_and(|p| p.merged)).collect()
+        self.branches
+            .iter()
+            .filter(|b| !b.pull_request.as_ref().is_some_and(|p| p.merged))
+            .collect()
     }
 }
 
@@ -79,7 +82,14 @@ fn import(catalog: &Catalog, branch: &str) -> Option<Stack> {
     let s = catalog.stacks.iter().find(|s| s.branches.iter().any(|b| b.branch == branch))?;
     Some(Stack {
         trunk: s.trunk.branch.clone(),
-        branches: s.active().iter().map(|b| Branch { name: b.branch.clone(), base: b.base.clone() }).collect(),
+        branches: s
+            .active()
+            .iter()
+            .map(|b| Branch {
+                name: b.branch.clone(),
+                base: b.base.clone(),
+            })
+            .collect(),
     })
 }
 
@@ -92,7 +102,12 @@ fn argv(args: &[&str]) -> Vec<String> {
 fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> Result<SubmitPlan> {
     let t = stack.names();
     let overlapping: Vec<&GhStack> = catalog
-        .map(|c| c.stacks.iter().filter(|s| s.branches.iter().any(|b| t.contains(&b.branch))).collect())
+        .map(|c| {
+            c.stacks
+                .iter()
+                .filter(|s| s.branches.iter().any(|b| t.contains(&b.branch)))
+                .collect()
+        })
         .unwrap_or_default();
     if overlapping.len() > 1 {
         bail!("these branches are spread over several gh stacks; fix that with `gh stack unstack` first");
@@ -103,17 +118,28 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> 
     init.extend(t.iter().cloned());
 
     let Some(g) = overlapping.first() else {
-        return Ok(SubmitPlan { commands: vec![init, back, submit], replaces_remote: false, moves_checkout: true });
+        return Ok(SubmitPlan {
+            commands: vec![init, back, submit],
+            replaces_remote: false,
+            moves_checkout: true,
+        });
     };
     let g_names: Vec<String> = g.active().iter().map(|b| b.branch.clone()).collect();
     if g.trunk.branch == stack.trunk && g_names == t {
-        return Ok(SubmitPlan { commands: vec![submit], ..Default::default() });
+        return Ok(SubmitPlan {
+            commands: vec![submit],
+            ..Default::default()
+        });
     }
     if g.trunk.branch == stack.trunk && !g_names.is_empty() && t.starts_with(&g_names) {
         let mut commands = vec![argv(&["git", "checkout", g_names.last().unwrap()])];
         commands.extend(t[g_names.len()..].iter().map(|b| argv(&["gh", "stack", "add", b])));
         commands.extend([back, submit]);
-        return Ok(SubmitPlan { commands, replaces_remote: false, moves_checkout: true });
+        return Ok(SubmitPlan {
+            commands,
+            replaces_remote: false,
+            moves_checkout: true,
+        });
     }
 
     let mut commands = vec![];
@@ -133,11 +159,24 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> 
             && pr.base_ref_name != stack.trunk
         {
             let path = format!("repos/{{owner}}/{{repo}}/pulls/{}", pr.number);
-            commands.push(argv(&["gh", "api", "-X", "PATCH", &path, "-f", &format!("base={}", stack.trunk), "--silent"]));
+            commands.push(argv(&[
+                "gh",
+                "api",
+                "-X",
+                "PATCH",
+                &path,
+                "-f",
+                &format!("base={}", stack.trunk),
+                "--silent",
+            ]));
         }
     }
     commands.extend([init, back, submit]);
-    Ok(SubmitPlan { commands, replaces_remote: g.number != 0, moves_checkout: true })
+    Ok(SubmitPlan {
+        commands,
+        replaces_remote: g.number != 0,
+        moves_checkout: true,
+    })
 }
 
 impl Forge for GitHub {
@@ -153,7 +192,16 @@ impl Forge for GitHub {
             return Ok(first);
         }
         let out = Command::new("gh")
-            .args(["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,baseRefName"])
+            .args([
+                "pr",
+                "list",
+                "--state",
+                "open",
+                "--limit",
+                "200",
+                "--json",
+                "number,headRefName,baseRefName",
+            ])
             .current_dir(&git.dir)
             .output()
             .context("could not run gh")?;
@@ -170,7 +218,11 @@ impl Forge for GitHub {
             let ok = Command::new(&c[0]).args(&c[1..]).current_dir(&git.dir).status()?.success();
             if !ok {
                 let rest: Vec<String> = plan.commands[i + 1..].iter().map(|c| c.join(" ")).collect();
-                bail!("`{}` failed; not run: {}", c.join(" "), if rest.is_empty() { "nothing".into() } else { rest.join("; ") });
+                bail!(
+                    "`{}` failed; not run: {}",
+                    c.join(" "),
+                    if rest.is_empty() { "nothing".into() } else { rest.join("; ") }
+                );
             }
         }
         Ok(())
@@ -190,7 +242,16 @@ mod tests {
       "branches":[{"branch":"a","base":"t"},{"branch":"b","base":"1"}]}]}"#;
 
     fn stack(names: &[&str]) -> Stack {
-        Stack { trunk: "main".into(), branches: names.iter().map(|n| Branch { name: n.to_string(), base: String::new() }).collect() }
+        Stack {
+            trunk: "main".into(),
+            branches: names
+                .iter()
+                .map(|n| Branch {
+                    name: n.to_string(),
+                    base: String::new(),
+                })
+                .collect(),
+        }
     }
     fn cmds(p: &SubmitPlan) -> Vec<String> {
         p.commands.iter().map(|c| c.join(" ")).collect()
@@ -235,8 +296,16 @@ mod tests {
     fn reorder_replaces_stack_and_parks_prs_on_trunk() {
         let c = parse(SUBMITTED).unwrap();
         let prs = [
-            Pr { number: 1, head_ref_name: "a".into(), base_ref_name: "main".into() },
-            Pr { number: 2, head_ref_name: "b".into(), base_ref_name: "a".into() },
+            Pr {
+                number: 1,
+                head_ref_name: "a".into(),
+                base_ref_name: "main".into(),
+            },
+            Pr {
+                number: 2,
+                head_ref_name: "b".into(),
+                base_ref_name: "a".into(),
+            },
         ];
         let p = plan(Some(&c), &stack(&["b", "a"]), "a", &prs).unwrap();
         assert!(p.replaces_remote);
@@ -257,6 +326,9 @@ mod tests {
         let c = parse(LOCAL_ONLY).unwrap();
         let p = plan(Some(&c), &stack(&["a", "x", "b"]), "x", &[]).unwrap();
         assert!(!p.replaces_remote);
-        assert_eq!(cmds(&p)[..3], ["git checkout a", "gh stack unstack", "gh stack init --base main a x b"]);
+        assert_eq!(
+            cmds(&p)[..3],
+            ["git checkout a", "gh stack unstack", "gh stack init --base main a x b"]
+        );
     }
 }

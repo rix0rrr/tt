@@ -1,0 +1,198 @@
+//! The timeline: one row per commit, branch labels in a narrow left column.
+
+use crate::model::{Kind, Phase, Row, View};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+
+/// Branch names are cut to this width (with an ellipsis on the left).
+pub const MAX_BRANCH: usize = 18;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Cursor {
+    pub row: usize,
+    /// On the branch label rather than the commit.
+    pub on_branch: bool,
+}
+
+fn width(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// Keep the end of `s`: the distinguishing part of a branch name.
+pub fn truncate_left(s: &str, w: usize) -> String {
+    let n = width(s);
+    if n <= w {
+        return s.to_string();
+    }
+    let tail: String = s.chars().skip(n - w.saturating_sub(1)).collect();
+    format!("…{tail}")
+}
+
+fn label_text(row: &Row) -> Option<String> {
+    let l = row.label.as_ref()?;
+    Some(if l.markers.is_empty() {
+        l.name.clone()
+    } else {
+        format!("{} {}", l.name, l.markers)
+    })
+}
+
+pub fn branch_width(view: &View) -> usize {
+    view.rows
+        .iter()
+        .filter_map(label_text)
+        .map(|t| width(&t))
+        .max()
+        .unwrap_or(0)
+        .min(MAX_BRANCH)
+}
+
+fn commit_cell(row: &Row) -> Vec<(String, Style)> {
+    let dim = Style::new().add_modifier(Modifier::DIM);
+    let files = |n: &usize| format!("  {n} file{}", if *n == 1 { "" } else { "s" });
+    let phase = match row.phase {
+        Some(Phase::Done) => dim,
+        Some(Phase::Stopped) => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        Some(Phase::Todo) => Style::new().fg(Color::Blue),
+        None => Style::new(),
+    };
+    let arrow = if row.phase == Some(Phase::Stopped) { "→ " } else { "" };
+    match &row.kind {
+        Kind::WorkingCopy(n) => vec![("○ working copy".into(), Style::new().fg(Color::Red)), (files(n), dim)],
+        Kind::Staged(n) => vec![("● staged".into(), Style::new().fg(Color::Green)), (files(n), dim)],
+        Kind::Commit(c) => vec![
+            (
+                format!("{arrow}{} ", c.sha.chars().take(7).collect::<String>()),
+                phase.fg(Color::Yellow),
+            ),
+            (c.subject.clone(), phase),
+        ],
+        Kind::Trunk(c) => vec![(format!("{} {}", c.sha.chars().take(7).collect::<String>(), c.subject), dim)],
+        Kind::EmptyBranch => vec![("(no commits)".into(), dim)],
+        Kind::Note(t) => vec![(t.clone(), phase.add_modifier(Modifier::ITALIC))],
+    }
+}
+
+fn label_style(row: &Row) -> Style {
+    let l = row.label.as_ref().unwrap();
+    match (&row.kind, l.current, l.needs_restack || l.gone) {
+        (Kind::Trunk(_), false, _) => Style::new().add_modifier(Modifier::DIM),
+        (_, true, _) => Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+        (_, _, true) => Style::new().fg(Color::Yellow),
+        _ => Style::new().fg(Color::Cyan),
+    }
+}
+
+/// First row to draw so that the cursor row is visible, roughly centered.
+pub fn scroll_for(rows: usize, cursor: usize, height: usize) -> usize {
+    cursor.saturating_sub(height / 2).min(rows.saturating_sub(height))
+}
+
+pub fn render(view: &View, cursor: Option<Cursor>, area: Rect, buf: &mut Buffer) {
+    let bw = branch_width(view);
+    let top = scroll_for(view.rows.len(), cursor.map_or(0, |c| c.row), area.height as usize);
+    let right = area.x + area.width;
+    for (i, row) in view.rows.iter().enumerate().skip(top).take(area.height as usize) {
+        let y = area.y + (i - top) as u16;
+        let here = cursor.filter(|c| c.row == i);
+        let select = Style::new().add_modifier(Modifier::REVERSED);
+
+        let mut x = area.x + 1 + bw as u16 + 1;
+        for (text, style) in commit_cell(row) {
+            if x >= right {
+                break;
+            }
+            let style = if here.is_some_and(|c| !c.on_branch) {
+                style.patch(select)
+            } else {
+                style
+            };
+            let (nx, _) = buf.set_stringn(x, y, &text, (right - x) as usize, style);
+            x = nx;
+        }
+        if let Some(full) = label_text(row) {
+            let selected = here.is_some_and(|c| c.on_branch);
+            // The selected branch is drawn in full, on top of the commit column.
+            let (text, style) = match selected {
+                true => (full, label_style(row).patch(select)),
+                false => {
+                    let l = row.label.as_ref().unwrap();
+                    let room = bw.saturating_sub(if l.markers.is_empty() { 0 } else { width(&l.markers) + 1 });
+                    let name = truncate_left(&l.name, room);
+                    (
+                        if l.markers.is_empty() {
+                            name
+                        } else {
+                            format!("{name} {}", l.markers)
+                        },
+                        label_style(row),
+                    )
+                }
+            };
+            buf.set_stringn(area.x + 1, y, &text, area.width.saturating_sub(1) as usize, style);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Commit, Label};
+
+    fn view() -> View {
+        let row = |name: &str, markers: &str, sha: &str, subject: &str| Row {
+            kind: Kind::Commit(Commit {
+                sha: sha.into(),
+                subject: subject.into(),
+            }),
+            label: (!name.is_empty()).then(|| Label {
+                name: name.into(),
+                markers: markers.into(),
+                ..Default::default()
+            }),
+            branch: Some(0),
+            phase: None,
+        };
+        View {
+            rows: vec![
+                row("huijbers/feature/very-long-login-3", "⟳", "aaaaaaa1", "Top commit"),
+                row("", "", "bbbbbbb2", "Middle commit"),
+                row("short", "", "ccccccc3", "Bottom commit"),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn draw(cursor: Option<Cursor>) -> Vec<String> {
+        let area = Rect::new(0, 0, 60, 3);
+        let mut buf = Buffer::empty(area);
+        render(&view(), cursor, area, &mut buf);
+        (0..3)
+            .map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn long_names_are_cut_on_the_left_and_columns_line_up() {
+        let lines = draw(None);
+        assert_eq!(lines[0], " …ry-long-login-3 ⟳ aaaaaaa Top commit");
+        assert_eq!(lines[1], "                    bbbbbbb Middle commit");
+        assert_eq!(lines[2], " short              ccccccc Bottom commit");
+    }
+
+    #[test]
+    fn selected_branch_shows_in_full_over_the_commit_without_shifting_rows() {
+        let lines = draw(Some(Cursor { row: 0, on_branch: true }));
+        assert_eq!(lines[0], " huijbers/feature/very-long-login-3 ⟳t");
+        assert_eq!(lines[1..], draw(None)[1..]);
+    }
+
+    #[test]
+    fn scrolling_keeps_the_cursor_visible() {
+        assert_eq!(scroll_for(100, 0, 10), 0);
+        assert_eq!(scroll_for(100, 50, 10), 45);
+        assert_eq!(scroll_for(100, 99, 10), 90);
+        assert_eq!(scroll_for(5, 4, 10), 0);
+    }
+}

@@ -14,7 +14,6 @@ fn stack3(on: &str) -> Repo {
 }
 
 fn view(r: &Repo) -> View {
-    ops::finish_pending(&r.git).unwrap();
     model::load(&r.git, &NoForge).unwrap()
 }
 
@@ -30,7 +29,11 @@ fn sha_of(r: &Repo, subject: &str) -> String {
 }
 
 fn labels(v: &View) -> Vec<(String, String)> {
-    v.rows.iter().filter_map(|r| r.label.as_ref()).map(|l| (l.name.clone(), l.markers.clone())).collect()
+    v.rows
+        .iter()
+        .filter_map(|r| r.label.as_ref())
+        .map(|l| (l.name.clone(), l.markers.clone()))
+        .collect()
 }
 
 #[test]
@@ -59,7 +62,15 @@ fn infers_the_stack_from_history_and_shows_worktree_rows_mid_stack() {
 fn commit_in_the_middle_marks_upper_branches_and_restack_fixes_them() {
     let r = stack3("a");
     r.commit("a2.txt", "x\n", "a2");
-    assert_eq!(labels(&view(&r)), [("c".into(), "".into()), ("b".into(), "⟳".into()), ("a".into(), "".into()), ("main".into(), "".into())]);
+    assert_eq!(
+        labels(&view(&r)),
+        [
+            ("c".into(), "".into()),
+            ("b".into(), "⟳".into()),
+            ("a".into(), "".into()),
+            ("main".into(), "".into())
+        ]
+    );
 
     assert_eq!(run(&r, Op::Restack), Outcome::Done);
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
@@ -89,13 +100,41 @@ fn stopped_rebase_is_shown_and_followed_to_the_end() {
     let v = view(&r);
     let rb = v.rebase.as_ref().unwrap();
     assert_eq!(rb.conflicts, ["a.txt"]);
-    let phases: Vec<(String, Phase)> =
-        v.rows.iter().filter_map(|r| Some((r.sha()?.to_string(), r.phase?))).map(|(s, p)| (r.g(&["log", "-1", "--format=%s", &s]), p)).collect();
+    let phases: Vec<(String, Phase)> = v
+        .rows
+        .iter()
+        .filter_map(|r| Some((r.sha()?.to_string(), r.phase?)))
+        .map(|(s, p)| (r.g(&["log", "-1", "--format=%s", &s]), p))
+        .collect();
     assert_eq!(
         phases,
-        [("c".into(), Phase::Todo), ("b edits a".into(), Phase::Stopped), ("b".into(), Phase::Done), ("a2".into(), Phase::Done)]
+        [
+            ("c".into(), Phase::Todo),
+            ("b edits a".into(), Phase::Stopped),
+            ("b".into(), Phase::Done)
+        ]
     );
-    assert!(v.rows.iter().any(|r| r.label.as_ref().is_some_and(|l| l.name == "b")), "update-ref shows as a label");
+    let subjects: Vec<String> = v
+        .rows
+        .iter()
+        .filter_map(|r| match &r.kind {
+            Kind::Commit(c) | Kind::Trunk(c) => Some(c.subject.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        subjects,
+        ["c", "b edits a", "b", "a2", "a", "root"],
+        "queue on top, untouched stack below"
+    );
+    assert_eq!(
+        labels(&v).iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["c", "b", "a", "main"]
+    );
+    assert!(
+        v.rows.iter().any(|r| r.label.as_ref().is_some_and(|l| l.name == "b")),
+        "update-ref shows as a label"
+    );
     assert!(v.readonly.is_some());
 
     // The user resolves it in another terminal.
@@ -130,24 +169,48 @@ fn move_commit_branch_and_label() {
     let r = stack3("a");
     // Across a boundary: only the label moves.
     let c_before = r.g(&["rev-parse", "c"]);
-    run(&r, Op::MoveCommit { sha: sha_of(&r, "a"), up: true });
+    run(
+        &r,
+        Op::MoveCommit {
+            sha: sha_of(&r, "a"),
+            up: true,
+        },
+    );
     assert_eq!(r.g(&["rev-parse", "c"]), c_before);
     assert_eq!(r.subjects("main..a"), Vec::<String>::new());
     assert_eq!(r.subjects("main..b"), ["a", "b"]);
     assert_eq!(r.git.current_branch().unwrap(), "a");
 
     // Within a branch: reorder by rebase.
-    run(&r, Op::MoveCommit { sha: sha_of(&r, "a"), up: true });
+    run(
+        &r,
+        Op::MoveCommit {
+            sha: sha_of(&r, "a"),
+            up: true,
+        },
+    );
     assert_eq!(r.subjects("main..b"), ["b", "a"]);
     assert_eq!(r.subjects("main..c"), ["b", "a", "c"]);
 
     // Whole branch, including a change of top branch.
-    run(&r, Op::MoveBranch { name: "c".into(), up: false });
+    run(
+        &r,
+        Op::MoveBranch {
+            name: "c".into(),
+            up: false,
+        },
+    );
     assert_eq!(view(&r).stack.unwrap().names(), ["a", "c", "b"]);
     assert_eq!(r.subjects("main..c"), ["c"]);
     assert_eq!(r.subjects("main..b"), ["c", "b", "a"]);
 
-    run(&r, Op::ShiftLabel { name: "c".into(), up: true });
+    run(
+        &r,
+        Op::ShiftLabel {
+            name: "c".into(),
+            up: true,
+        },
+    );
     assert_eq!(r.subjects("main..c"), ["c", "b"]);
     assert!(labels(&view(&r)).iter().all(|(_, m)| m.is_empty()));
 }
@@ -157,14 +220,24 @@ fn squash_drop_and_add_branch() {
     unsafe { std::env::set_var("GIT_EDITOR", "true") };
     let r = stack3("c");
     r.commit("c2.txt", "x\n", "c2");
-    run(&r, Op::AddBranch { sha: sha_of(&r, "c"), name: "c-1".into() });
+    run(
+        &r,
+        Op::AddBranch {
+            sha: sha_of(&r, "c"),
+            name: "c-1".into(),
+        },
+    );
     assert_eq!(view(&r).stack.unwrap().names(), ["a", "b", "c-1", "c"]);
     assert_eq!(r.subjects("b..c-1"), ["c"]);
 
     run(&r, Op::Squash { sha: sha_of(&r, "c2") });
     assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
     assert!(r.path().join("c2.txt").exists());
-    assert_eq!(r.g(&["rev-parse", "c"]), r.g(&["rev-parse", "c-1"]), "squashed into the lower branch");
+    assert_eq!(
+        r.g(&["rev-parse", "c"]),
+        r.g(&["rev-parse", "c-1"]),
+        "squashed into the lower branch"
+    );
 
     run(&r, Op::Drop { sha: sha_of(&r, "b") });
     assert_eq!(r.subjects("main..c"), ["a", "c"]);
@@ -191,7 +264,13 @@ fn deleted_lower_branch_restacks_without_its_commits() {
 fn undo_restores_refs_and_state() {
     let r = stack3("a");
     let before: Vec<String> = ["a", "b", "c"].iter().map(|b| r.g(&["rev-parse", b])).collect();
-    run(&r, Op::MoveBranch { name: "a".into(), up: true });
+    run(
+        &r,
+        Op::MoveBranch {
+            name: "a".into(),
+            up: true,
+        },
+    );
     assert_ne!(r.g(&["rev-parse", "c"]), before[2]);
     ops::undo(&r.git).unwrap();
     let after: Vec<String> = ["a", "b", "c"].iter().map(|b| r.g(&["rev-parse", b])).collect();
@@ -201,8 +280,19 @@ fn undo_restores_refs_and_state() {
 
     let v = view(&r);
     let stack = v.stack.unwrap();
-    let rename = ops::plan(&stack, &v.layout.unwrap(), &Op::Rename { name: "a".into(), to: "b".into() }).unwrap();
-    assert!(ops::execute(&r.git, &stack, &rename).is_err(), "cannot rename onto an existing branch");
+    let rename = ops::plan(
+        &stack,
+        &v.layout.unwrap(),
+        &Op::Rename {
+            name: "a".into(),
+            to: "b".into(),
+        },
+    )
+    .unwrap();
+    assert!(
+        ops::execute(&r.git, &stack, &rename).is_err(),
+        "cannot rename onto an existing branch"
+    );
 }
 
 #[test]
@@ -227,5 +317,10 @@ fn dirty_tree_blocks_rewrites() {
     let v = view(&r);
     let stack = v.stack.unwrap();
     let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack).unwrap();
-    assert!(ops::execute(&r.git, &stack, &plan).unwrap_err().to_string().contains("commit or stash"));
+    assert!(
+        ops::execute(&r.git, &stack, &plan)
+            .unwrap_err()
+            .to_string()
+            .contains("commit or stash")
+    );
 }

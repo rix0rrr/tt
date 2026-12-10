@@ -54,7 +54,12 @@ pub struct Row {
 
 impl Row {
     fn new(kind: Kind) -> Row {
-        Row { kind, label: None, branch: None, phase: None }
+        Row {
+            kind,
+            label: None,
+            branch: None,
+            phase: None,
+        }
     }
     pub fn sha(&self) -> Option<&str> {
         match &self.kind {
@@ -82,12 +87,18 @@ fn log(git: &Git, range: &str) -> Vec<Commit> {
         .unwrap_or_default()
         .lines()
         .filter_map(|l| l.split_once('\t'))
-        .map(|(sha, subject)| Commit { sha: sha.into(), subject: subject.into() })
+        .map(|(sha, subject)| Commit {
+            sha: sha.into(),
+            subject: subject.into(),
+        })
         .collect()
 }
 
 fn commit(git: &Git, rev: &str) -> Commit {
-    log(git, &format!("{rev}^!")).pop().unwrap_or(Commit { sha: rev.into(), subject: String::new() })
+    log(git, &format!("{rev}^!")).pop().unwrap_or(Commit {
+        sha: rev.into(),
+        subject: String::new(),
+    })
 }
 
 /// Commits and tips of every branch, bottom to top.
@@ -100,10 +111,18 @@ pub fn layout(git: &Git, stack: &Stack) -> Layout {
             .map(|b| {
                 let mut commits: Vec<String> = match b.base.is_empty() {
                     true => vec![],
-                    false => log(git, &format!("{}..refs/heads/{}", b.base, b.name)).into_iter().map(|c| c.sha).collect(),
+                    false => log(git, &format!("{}..refs/heads/{}", b.base, b.name))
+                        .into_iter()
+                        .map(|c| c.sha)
+                        .collect(),
                 };
                 commits.reverse();
-                LBranch { name: b.name.clone(), base: b.base.clone(), tip: git.branch_tip(&b.name).unwrap_or_default(), commits }
+                LBranch {
+                    name: b.name.clone(),
+                    base: b.base.clone(),
+                    tip: git.branch_tip(&b.name).unwrap_or_default(),
+                    commits,
+                }
             })
             .collect(),
     }
@@ -112,7 +131,11 @@ pub fn layout(git: &Git, stack: &Stack) -> Layout {
 /// Remote state per local branch: (pushed, gone, ahead, behind).
 fn remotes(git: &Git) -> HashMap<String, (bool, bool, usize, usize)> {
     let out = git
-        .run(&["for-each-ref", "--format=%(refname:short)%09%(upstream)%09%(upstream:track)", "refs/heads"])
+        .run(&[
+            "for-each-ref",
+            "--format=%(refname:short)%09%(upstream)%09%(upstream:track)",
+            "refs/heads",
+        ])
         .unwrap_or_default();
     let mut map = HashMap::new();
     for line in out.lines() {
@@ -120,7 +143,11 @@ fn remotes(git: &Git) -> HashMap<String, (bool, bool, usize, usize)> {
         let (name, upstream, track) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
         // `gh stack` pushes without configuring an upstream, so fall back to origin/<name>.
         let tracked = upstream.starts_with("refs/remotes/");
-        let remote = if tracked { upstream.to_string() } else { format!("refs/remotes/origin/{name}") };
+        let remote = if tracked {
+            upstream.to_string()
+        } else {
+            format!("refs/remotes/origin/{name}")
+        };
         let gone = tracked && track.contains("gone");
         let mut info = (tracked, gone, 0, 0);
         if !gone && let Ok(counts) = git.run(&["rev-list", "--left-right", "--count", &format!("refs/heads/{name}...{remote}")]) {
@@ -170,7 +197,17 @@ fn insert_worktree_rows(git: &Git, rows: &mut Vec<Row>, at: usize) {
     let (unstaged, staged) = status_counts(git);
     let branch = rows.get(at).and_then(|r| r.branch);
     let phase = rows.get(at).and_then(|r| r.phase);
-    let mut add = |kind| rows.insert(at, Row { kind, label: None, branch, phase });
+    let mut add = |kind| {
+        rows.insert(
+            at,
+            Row {
+                kind,
+                label: None,
+                branch,
+                phase,
+            },
+        )
+    };
     if staged > 0 {
         add(Kind::Staged(staged));
     }
@@ -179,7 +216,8 @@ fn insert_worktree_rows(git: &Git, rows: &mut Vec<Row>, at: usize) {
     }
 }
 
-fn stack_rows(git: &Git, stack: &Stack, layout: &Layout, head_branch: &Option<String>, notes: &mut Vec<String>) -> Vec<Row> {
+/// `notes` is None while rebasing: the working copy then belongs to the rebase rows.
+fn stack_rows(git: &Git, stack: &Stack, layout: &Layout, head_branch: &Option<String>, notes: Option<&mut Vec<String>>) -> Vec<Row> {
     let remotes = remotes(git);
     let mut rows = vec![];
     for (i, b) in layout.branches.iter().enumerate().rev() {
@@ -199,15 +237,26 @@ fn stack_rows(git: &Git, stack: &Stack, layout: &Layout, head_branch: &Option<St
             kinds = vec![Kind::EmptyBranch];
         }
         for (n, kind) in kinds.into_iter().enumerate() {
-            rows.push(Row { kind, label: (n == 0).then(|| label.clone()), branch: Some(i), phase: None });
+            rows.push(Row {
+                kind,
+                label: (n == 0).then(|| label.clone()),
+                branch: Some(i),
+                phase: None,
+            });
         }
     }
     let on_trunk = head_branch.as_deref() == Some(&stack.trunk);
     rows.push(Row {
-        label: Some(Label { name: stack.trunk.clone(), current: on_trunk, pushed: true, ..Default::default() }),
+        label: Some(Label {
+            name: stack.trunk.clone(),
+            current: on_trunk,
+            pushed: true,
+            ..Default::default()
+        }),
         ..Row::new(Kind::Trunk(commit(git, &layout.onto)))
     });
 
+    let Some(notes) = notes else { return rows };
     let head = git.rev("HEAD").unwrap_or_default();
     let at = match head_branch {
         Some(b) => rows.iter().position(|r| r.label.as_ref().is_some_and(|l| &l.name == b)),
@@ -223,7 +272,8 @@ fn stack_rows(git: &Git, stack: &Stack, layout: &Layout, head_branch: &Option<St
     rows
 }
 
-fn rebase_rows(git: &Git, rb: &RebaseState) -> Vec<Row> {
+/// `below` are the rows of the stack as it was; the part under `onto` is shown as is.
+fn rebase_rows(git: &Git, rb: &RebaseState, below: Vec<Row>) -> Vec<Row> {
     // Build in application order, then flip so the newest is on top.
     let mut rows: Vec<Row> = vec![];
     let done = rb.done.iter().map(|i| (i, Phase::Done));
@@ -231,23 +281,50 @@ fn rebase_rows(git: &Git, rb: &RebaseState) -> Vec<Row> {
     for (item, phase) in done.chain(todo) {
         match item {
             Item::Commit { cmd, sha, subject } => {
-                let subject = if cmd.starts_with('p') { subject.clone() } else { format!("[{cmd}] {subject}") };
-                rows.push(Row { phase: Some(phase), ..Row::new(Kind::Commit(Commit { sha: sha.clone(), subject })) });
+                // tt's own todo files carry no subjects.
+                let subject = if subject.is_empty() {
+                    commit(git, sha).subject
+                } else {
+                    subject.clone()
+                };
+                let subject = if cmd.starts_with('p') {
+                    subject.clone()
+                } else {
+                    format!("[{cmd}] {subject}")
+                };
+                rows.push(Row {
+                    phase: Some(phase),
+                    ..Row::new(Kind::Commit(Commit { sha: sha.clone(), subject }))
+                });
             }
             Item::UpdateRef(name) => {
-                let label = Some(Label { name: name.clone(), ..Default::default() });
+                let label = Some(Label {
+                    name: name.clone(),
+                    ..Default::default()
+                });
                 match rows.last_mut() {
                     Some(r) if r.label.is_none() => r.label = label,
-                    _ => rows.push(Row { label, phase: Some(phase), ..Row::new(Kind::EmptyBranch) }),
+                    _ => rows.push(Row {
+                        label,
+                        phase: Some(phase),
+                        ..Row::new(Kind::EmptyBranch)
+                    }),
                 }
             }
-            Item::Other(text) => rows.push(Row { phase: Some(phase), ..Row::new(Kind::Note(text.clone())) }),
+            Item::Other(text) => rows.push(Row {
+                phase: Some(phase),
+                ..Row::new(Kind::Note(text.clone()))
+            }),
         }
     }
     if let (Some(name), Some(top)) = (&rb.branch, rows.last_mut())
         && top.label.is_none()
     {
-        top.label = Some(Label { name: name.clone(), current: true, ..Default::default() });
+        top.label = Some(Label {
+            name: name.clone(),
+            current: true,
+            ..Default::default()
+        });
     }
     // The last done item is where git stopped. (rebase-apply has no todo files.)
     let stopped = rb.done.len().checked_sub(1).filter(|_| !rows.is_empty());
@@ -255,8 +332,13 @@ fn rebase_rows(git: &Git, rb: &RebaseState) -> Vec<Row> {
         rows[i].phase = Some(Phase::Stopped);
     }
     rows.reverse();
-    if !rb.onto.is_empty() {
-        rows.push(Row { phase: Some(Phase::Done), ..Row::new(Kind::Trunk(commit(git, &rb.onto))) });
+    match below.iter().position(|r| r.sha() == Some(&rb.onto)) {
+        Some(i) => rows.extend(below.into_iter().skip(i)),
+        None if !rb.onto.is_empty() => rows.push(Row {
+            phase: Some(Phase::Done),
+            ..Row::new(Kind::Trunk(commit(git, &rb.onto)))
+        }),
+        None => {}
     }
     if let Some(at) = rows.iter().position(|r| r.phase == Some(Phase::Stopped)) {
         insert_worktree_rows(git, &mut rows, at);
@@ -265,7 +347,13 @@ fn rebase_rows(git: &Git, rb: &RebaseState) -> Vec<Row> {
 }
 
 pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
-    let mut view = View { head_branch: git.current_branch(), ..Default::default() };
+    // Settle a rebase that tt started and the user finished elsewhere.
+    let settled = crate::ops::finish_pending(git)?;
+    let mut view = View {
+        head_branch: git.current_branch(),
+        ..Default::default()
+    };
+    view.notes.extend(settled.map(|m| format!("Last operation: {m}.")));
     view.stack = state::current_stack(git, forge)?;
     view.rebase = rebase::load(git);
 
@@ -275,17 +363,25 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
             true => "REBASE IN PROGRESS: run `git rebase --continue` in another terminal".into(),
             false => format!("REBASE STOPPED: conflicts in {}", rb.conflicts.join(", ")),
         });
-        view.rows = rebase_rows(git, rb);
+        let below = view
+            .stack
+            .as_ref()
+            .map(|s| stack_rows(git, s, &layout(git, s), &None, None))
+            .unwrap_or_default();
+        view.rows = rebase_rows(git, rb, below);
         return Ok(view);
     }
     let Some(stack) = &view.stack else {
-        view.notes.push("No stack here. Check out a branch that is not trunk, or add branches with `tt e`.".into());
+        view.notes
+            .push("No stack here. Check out a branch that is not trunk, or add branches with `tt e`.".into());
         return Ok(view);
     };
     let layout = layout(git, stack);
-    view.rows = stack_rows(git, stack, &layout, &view.head_branch, &mut view.notes);
+    view.rows = stack_rows(git, stack, &layout, &view.head_branch, Some(&mut view.notes));
     if let (Some(first), Some(last)) = (layout.branches.first(), layout.branches.last())
-        && git.run(&["rev-list", "--merges", "--count", &format!("{}..{}", first.base, last.tip)]).is_ok_and(|n| n != "0")
+        && git
+            .run(&["rev-list", "--merges", "--count", &format!("{}..{}", first.base, last.tip)])
+            .is_ok_and(|n| n != "0")
     {
         view.readonly = Some("the stack contains merge commits; tt shows it read-only".into());
         view.notes.push("Merge commits in this stack: read-only.".into());
@@ -293,7 +389,8 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
     if let Some(theirs) = stack.names().iter().find_map(|n| forge.import(git, n).unwrap_or(None))
         && theirs.names() != stack.names()
     {
-        view.notes.push("The forge's stack has different branches. S publishes tt's, I takes the forge's.".into());
+        view.notes
+            .push("The forge's stack has different branches. S publishes tt's, I takes the forge's.".into());
     }
     view.layout = Some(layout);
     Ok(view)

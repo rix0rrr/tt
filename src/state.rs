@@ -66,7 +66,9 @@ pub fn load_json<T: DeserializeOwned>(git: &Git, name: &str) -> Result<Option<T>
     let path = file(git, name)?;
     match read(&path) {
         None => Ok(None),
-        Some(s) => Ok(Some(serde_json::from_str(&s).with_context(|| format!("{} is corrupt", path.display()))?)),
+        Some(s) => Ok(Some(
+            serde_json::from_str(&s).with_context(|| format!("{} is corrupt", path.display()))?,
+        )),
     }
 }
 
@@ -87,7 +89,10 @@ pub fn remove(git: &Git, name: &str) {
 }
 
 pub fn load(git: &Git) -> Result<State> {
-    Ok(load_json(git, "state.json")?.unwrap_or(State { version: 1, stacks: vec![] }))
+    Ok(load_json(git, "state.json")?.unwrap_or(State {
+        version: 1,
+        stacks: vec![],
+    }))
 }
 
 /// Replace the stack that shares a branch with `stack` (or add it) and save.
@@ -161,7 +166,10 @@ pub fn infer(git: &Git, branch: &str) -> Option<Stack> {
         git.run(&a).map(|s| s.lines().map(String::from).collect()).unwrap_or_default()
     };
     let depth = |b: &String| -> usize {
-        git.run(&["rev-list", "--count", &format!("{trunk}..{b}")]).ok().and_then(|s| s.parse().ok()).unwrap_or(0)
+        git.run(&["rev-list", "--count", &format!("{trunk}..{b}")])
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
     };
     let mut lower = list(&["--merged", branch, "--no-merged", &trunk]);
     lower.retain(|b| b != branch);
@@ -172,7 +180,9 @@ pub fn infer(git: &Git, branch: &str) -> Option<Stack> {
     upper.retain(|b| {
         *b != trunk
             && (git.is_ancestor(branch, b)
-                || git.run(&["merge-base", "--fork-point", branch, b]).is_ok_and(|fp| !fp.is_empty() && !git.is_ancestor(&fp, &trunk)))
+                || git
+                    .run(&["merge-base", "--fork-point", branch, b])
+                    .is_ok_and(|fp| !fp.is_empty() && !git.is_ancestor(&fp, &trunk)))
     });
     upper.sort_by_key(depth);
     let chain = upper.windows(2).all(|w| git.is_ancestor(&w[0], &w[1]));
@@ -181,7 +191,10 @@ pub fn infer(git: &Git, branch: &str) -> Option<Stack> {
     if chain {
         names.extend(upper);
     }
-    Some(Stack { trunk, branches: names.into_iter().map(|name| Branch { name, base: String::new() }).collect() })
+    Some(Stack {
+        trunk,
+        branches: names.into_iter().map(|name| Branch { name, base: String::new() }).collect(),
+    })
 }
 
 /// The branch to treat as current: the checked-out one, or the one being rebased.
