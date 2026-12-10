@@ -64,7 +64,7 @@ fn commit_cell(row: &Row) -> Vec<(String, Style)> {
         Kind::Commit(c) => vec![
             (
                 format!("{arrow}{} ", c.sha.chars().take(7).collect::<String>()),
-                phase.fg(Color::Yellow),
+                phase.fg(Color::Cyan),
             ),
             (c.subject.clone(), phase),
         ],
@@ -76,11 +76,10 @@ fn commit_cell(row: &Row) -> Vec<(String, Style)> {
 
 fn label_style(row: &Row) -> Style {
     let l = row.label.as_ref().unwrap();
-    match (&row.kind, l.current, l.needs_restack || l.gone) {
-        (Kind::Trunk(_), false, _) => Style::new().add_modifier(Modifier::DIM),
-        (_, true, _) => Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-        (_, _, true) => Style::new().fg(Color::Yellow),
-        _ => Style::new().fg(Color::Cyan),
+    match (&row.kind, l.current) {
+        (Kind::Trunk(_), false) => Style::new().add_modifier(Modifier::DIM),
+        (_, true) => Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        _ => Style::new().fg(Color::Yellow),
     }
 }
 
