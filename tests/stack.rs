@@ -468,3 +468,34 @@ fn edit_runs_an_interactive_rebase_over_the_whole_stack() {
     ops::undo(&r.git, &NoForge).unwrap();
     assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
 }
+
+#[test]
+fn commits_added_to_several_branches_restack_in_one_rebase() {
+    let r = stack3("a");
+    view(&r); // tt knows the stack
+    let a_tip = r.commit("a2.txt", "x\n", "a2");
+    r.g(&["checkout", "-q", "b"]);
+    r.commit("b2.txt", "x\n", "b2");
+    r.g(&["commit", "-q", "--amend", "-m", "b2 amended"]);
+    r.g(&["checkout", "-q", "c"]);
+    r.commit("c2.txt", "x\n", "c2");
+    assert_eq!(stale(&view(&r)), ["c", "b"]);
+
+    let rebases = |r: &Repo| {
+        r.g(&["reflog", "--format=%gs"])
+            .lines()
+            .filter(|l| l.starts_with("rebase (start)"))
+            .count()
+    };
+    let before = rebases(&r);
+    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::Done);
+    assert_eq!(rebases(&r) - before, 1, "one rebase for everything");
+    assert_eq!(
+        r.subjects("main..c"),
+        ["a", "a2", "b", "b2 amended", "c", "c2"],
+        "every commit once, none lost, none doubled"
+    );
+    assert_eq!(r.subjects("main..b"), ["a", "a2", "b", "b2 amended"]);
+    assert_eq!(r.g(&["rev-parse", "a"]), a_tip, "the lowest changed branch is not rewritten");
+    assert!(stale(&view(&r)).is_empty());
+}
