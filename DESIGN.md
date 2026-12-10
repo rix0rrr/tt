@@ -178,8 +178,11 @@ by running `gh stack` commands.
   proposes text (one commit: its subject and body; several: the first
   subject as title, then every commit's subject and body), opens the git
   editor on it, and creates a draft PR. The first line is the title, the
-  rest the body, with blank lines around either removed. Saving an empty
-  text stops the submit; nothing after that step runs.
+  rest the body, with blank lines around either removed. Below the proposed
+  text the file carries instructions on lines starting with `TT:`; those
+  lines are left out when the file is read back. (`#`, git's comment
+  character, would also eat Markdown headings in the description.) Saving
+  without a title stops the submit; nothing after that step runs.
 - **submit** suspends the TUI, runs the commands with inherited stdio (gh
   shows its own PR editor), restores the checked-out branch, resumes.
 

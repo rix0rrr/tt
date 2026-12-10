@@ -301,9 +301,28 @@ fn pr_text(commits: &[(String, String)]) -> String {
     }
 }
 
-/// Title (first line) and body (the rest) of edited pull request text. Blank
-/// lines around either are dropped. None if there is no title.
+/// Lines with this prefix are instructions to the user, not text. Not `#` as
+/// in git: descriptions are Markdown, where `#` starts a heading.
+const NOTE: &str = "TT:";
+
+/// Instructions appended to the proposed text.
+fn instructions(branch: &str, base: &str) -> String {
+    [
+        "",
+        &format!("{NOTE} Pull request for {branch}, to be merged into {base}."),
+        &format!("{NOTE} The first line is the title. Everything after it is the description."),
+        &format!("{NOTE} Lines starting with \"{NOTE}\" are left out. Markdown headings (#) are kept."),
+        &format!("{NOTE} To stop the submit, delete the title and save."),
+        "",
+    ]
+    .join("\n")
+}
+
+/// Title (first line) and body (the rest) of edited pull request text.
+/// Instruction lines are dropped, as are blank lines around title and body.
+/// None if there is no title.
 fn parse_pr_text(text: &str) -> Option<(String, String)> {
+    let text: String = text.lines().filter(|l| !l.starts_with(NOTE)).collect::<Vec<_>>().join("\n");
     let (title, body) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
     let newlines = |c| c == '\n' || c == '\r';
     (!title.trim().is_empty()).then(|| (title.trim().to_string(), body.trim_matches(newlines).to_string()))
@@ -328,8 +347,8 @@ fn create_prs(git: &Git, pairs: &[(String, String)]) -> Result<()> {
             .filter_map(|c| c.trim_matches('\n').split_once('\x1f'))
             .map(|(s, b)| (s.to_string(), b.to_string()))
             .collect();
-        std::fs::write(&text_file, pr_text(&commits))?;
-        println!("Pull request for {branch}: first line is the title, the rest the description. Empty text stops the submit.");
+        std::fs::write(&text_file, pr_text(&commits) + &instructions(branch, base))?;
+        println!("Opening your editor for the pull request of {branch}…");
         if !git.edit(&text_file)? {
             bail!("the editor failed; no pull request created for {branch}");
         }
@@ -529,5 +548,24 @@ mod tests {
         );
         assert_eq!(parse_pr_text("Only a title\n"), Some(("Only a title".into(), String::new())));
         assert_eq!(parse_pr_text("\n \n"), None);
+    }
+
+    #[test]
+    fn instructions_are_left_out_but_markdown_headings_stay() {
+        let proposed = pr_text(&[("Add login".into(), "Why.".into())]) + &instructions("feat-2", "feat-1");
+        assert!(proposed.contains("TT: Pull request for feat-2, to be merged into feat-1."));
+        assert_eq!(
+            parse_pr_text(&proposed),
+            Some(("Add login".into(), "Why.".into())),
+            "unedited text round-trips"
+        );
+
+        let edited = "TT: note above\nNew title\n\n## Summary\n\nText\nTT: note inside\n# Not a comment\n";
+        assert_eq!(
+            parse_pr_text(edited),
+            Some(("New title".into(), "## Summary\n\nText\n# Not a comment".into()))
+        );
+        // Deleting the title leaves only instructions: that stops the submit.
+        assert_eq!(parse_pr_text(&instructions("b", "a")), None);
     }
 }
