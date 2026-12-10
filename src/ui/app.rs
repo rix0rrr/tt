@@ -340,8 +340,8 @@ impl App {
         if plan.moves_checkout && !self.git.is_clean() {
             bail!("commit or stash your changes first: publishing moves the checkout");
         }
-        let mut lines = vec!["Publish this stack? These commands will run:".to_string(), String::new()];
-        lines.extend(plan.commands.iter().map(|c| format!("  {}", c.join(" "))));
+        let mut lines = vec!["Publish this stack? This will run:".to_string(), String::new()];
+        lines.extend(plan.steps.iter().map(|s| format!("  {s}")));
         if plan.replaces_remote {
             lines.extend([
                 String::new(),

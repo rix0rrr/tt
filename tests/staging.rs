@@ -35,3 +35,16 @@ fn stage_and_unstage_one_of_two_hunks() {
     diff::toggle_file(&r.git, &Source::Staged, &staged[0]).unwrap();
     assert_eq!(r.g(&["diff", "--cached", "--name-only"]), "");
 }
+
+#[test]
+fn edit_runs_the_configured_editor_on_the_file() {
+    let r = Repo::new();
+    // An "editor" that replaces the file's content.
+    r.g(&["config", "core.editor", "printf 'Title\\n\\nBody\\n' >"]);
+    let file = r.path().join("msg.txt");
+    std::fs::write(&file, "proposed\n").unwrap();
+    assert!(r.git.edit(&file).unwrap());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Title\n\nBody\n");
+    r.g(&["config", "core.editor", "false"]);
+    assert!(!r.git.edit(&file).unwrap());
+}

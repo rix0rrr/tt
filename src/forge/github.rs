@@ -3,7 +3,7 @@
 //! `.git/gh-stack` is read here and never written: it changes only through
 //! `gh stack` commands.
 
-use super::{Forge, SubmitPlan};
+use super::{Forge, Step, SubmitPlan};
 use crate::git::{Git, read};
 use crate::state::{Branch, Stack};
 use anyhow::{Context, Result, bail};
@@ -118,14 +118,27 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> 
     if overlapping.len() > 1 {
         bail!("these branches are spread over several gh stacks; fix that with `gh stack unstack` first");
     }
-    let submit = argv(&["gh", "stack", "submit"]);
+    // Every sequence ends the same way: push, create the missing pull requests
+    // with the user's own text, then let gh fix bases and link the stack.
+    // (`gh stack submit` would fill new PRs with the repository's template and
+    // ignore the commit messages; it leaves existing PRs' text alone.)
+    let publish = |before: Vec<Vec<String>>| -> Vec<Step> {
+        let pairs = t.iter().enumerate().map(|(i, b)| (b.clone(), stack.below(i).to_string())).collect();
+        let mut steps: Vec<Step> = before.into_iter().map(Step::Run).collect();
+        steps.extend([
+            Step::Run(argv(&["gh", "stack", "push"])),
+            Step::CreateRequests(pairs),
+            Step::Run(argv(&["gh", "stack", "submit"])),
+        ]);
+        steps
+    };
     let back = argv(&["git", "checkout", current]);
     let mut init = argv(&["gh", "stack", "init", "--base", &stack.trunk]);
     init.extend(t.iter().cloned());
 
     let Some(g) = overlapping.first() else {
         return Ok(SubmitPlan {
-            commands: vec![init, back, submit],
+            steps: publish(vec![init, back]),
             replaces_remote: false,
             moves_checkout: true,
         });
@@ -133,16 +146,16 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> 
     let g_names: Vec<String> = g.active().iter().map(|b| b.branch.clone()).collect();
     if g.trunk.branch == stack.trunk && g_names == t {
         return Ok(SubmitPlan {
-            commands: vec![submit],
+            steps: publish(vec![]),
             ..Default::default()
         });
     }
     if g.trunk.branch == stack.trunk && !g_names.is_empty() && t.starts_with(&g_names) {
         let mut commands = vec![argv(&["git", "checkout", g_names.last().unwrap()])];
         commands.extend(t[g_names.len()..].iter().map(|b| argv(&["gh", "stack", "add", b])));
-        commands.extend([back, submit]);
+        commands.push(back);
         return Ok(SubmitPlan {
-            commands,
+            steps: publish(commands),
             replaces_remote: false,
             moves_checkout: true,
         });
@@ -177,9 +190,9 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> 
             ]));
         }
     }
-    commands.extend([init, back, submit]);
+    commands.extend([init, back]);
     Ok(SubmitPlan {
-        commands,
+        steps: publish(commands),
         replaces_remote: g.number != 0,
         moves_checkout: true,
     })
@@ -197,42 +210,126 @@ impl Forge for GitHub {
         if !first.replaces_remote {
             return Ok(first);
         }
-        let out = Command::new("gh")
-            .args([
-                "pr",
-                "list",
-                "--state",
-                "open",
-                "--limit",
-                "200",
-                "--json",
-                "number,headRefName,baseRefName",
-            ])
-            .current_dir(&git.dir)
-            .output()
-            .context("could not run gh")?;
-        if !out.status.success() {
-            bail!("gh pr list: {}", String::from_utf8_lossy(&out.stderr).trim());
-        }
-        let prs: Vec<Pr> = serde_json::from_slice(&out.stdout)?;
+        let prs = open_prs(git)?;
         plan(catalog.as_ref(), stack, &current, &prs)
     }
 
     fn submit(&self, git: &Git, plan: &SubmitPlan) -> Result<()> {
-        for (i, c) in plan.commands.iter().enumerate() {
-            println!("\n$ {}", c.join(" "));
-            let ok = Command::new(&c[0]).args(&c[1..]).current_dir(&git.dir).status()?.success();
-            if !ok {
-                let rest: Vec<String> = plan.commands[i + 1..].iter().map(|c| c.join(" ")).collect();
-                bail!(
-                    "`{}` failed; not run: {}",
-                    c.join(" "),
-                    if rest.is_empty() { "nothing".into() } else { rest.join("; ") }
-                );
+        for (i, step) in plan.steps.iter().enumerate() {
+            println!("\n$ {step}");
+            let result = match step {
+                Step::Run(c) => match Command::new(&c[0]).args(&c[1..]).current_dir(&git.dir).status()?.success() {
+                    true => Ok(()),
+                    false => Err(anyhow::anyhow!("`{step}` failed")),
+                },
+                Step::CreateRequests(pairs) => create_prs(git, pairs),
+            };
+            if let Err(e) = result {
+                let rest: Vec<String> = plan.steps[i + 1..].iter().map(|s| s.to_string()).collect();
+                bail!("{e}; not run: {}", if rest.is_empty() { "nothing".into() } else { rest.join("; ") });
             }
         }
         Ok(())
     }
+}
+
+fn open_prs(git: &Git) -> Result<Vec<Pr>> {
+    let out = Command::new("gh")
+        .args([
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--limit",
+            "200",
+            "--json",
+            "number,headRefName,baseRefName",
+        ])
+        .current_dir(&git.dir)
+        .output()
+        .context("could not run gh")?;
+    if !out.status.success() {
+        bail!("gh pr list: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+/// Proposed pull request text from a branch's commits (subject, body), oldest
+/// first. The first line is the title.
+fn pr_text(commits: &[(String, String)]) -> String {
+    match commits {
+        [] => String::new(),
+        [(subject, body)] => format!("{subject}\n\n{}\n", body.trim()),
+        [(first, _), ..] => {
+            let all: Vec<String> = commits
+                .iter()
+                .map(|(s, b)| format!("{s}\n\n{}", b.trim()).trim().to_string())
+                .collect();
+            format!("{first}\n\n{}\n", all.join("\n\n"))
+        }
+    }
+}
+
+/// Title (first line) and body (the rest) of edited pull request text. Blank
+/// lines around either are dropped. None if there is no title.
+fn parse_pr_text(text: &str) -> Option<(String, String)> {
+    let (title, body) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+    let newlines = |c| c == '\n' || c == '\r';
+    (!title.trim().is_empty()).then(|| (title.trim().to_string(), body.trim_matches(newlines).to_string()))
+}
+
+/// For each branch without an open pull request: propose text from its
+/// commits, let the user edit it, create the pull request as a draft.
+fn create_prs(git: &Git, pairs: &[(String, String)]) -> Result<()> {
+    let open = open_prs(git)?;
+    let dir = git.common_dir()?.join("tt");
+    std::fs::create_dir_all(&dir)?;
+    let (text_file, body_file) = (dir.join("PR_EDITMSG"), dir.join("PR_BODY"));
+    for (branch, base) in pairs.iter().filter(|(b, _)| !open.iter().any(|p| &p.head_ref_name == b)) {
+        let log = git.run(&[
+            "log",
+            "--reverse",
+            "--format=%s%x1f%b%x1e",
+            &format!("refs/heads/{base}..refs/heads/{branch}"),
+        ])?;
+        let commits: Vec<(String, String)> = log
+            .split('\x1e')
+            .filter_map(|c| c.trim_matches('\n').split_once('\x1f'))
+            .map(|(s, b)| (s.to_string(), b.to_string()))
+            .collect();
+        std::fs::write(&text_file, pr_text(&commits))?;
+        println!("Pull request for {branch}: first line is the title, the rest the description. Empty text stops the submit.");
+        if !git.edit(&text_file)? {
+            bail!("the editor failed; no pull request created for {branch}");
+        }
+        let Some((title, body)) = parse_pr_text(&std::fs::read_to_string(&text_file)?) else {
+            bail!("empty text: no pull request created for {branch}");
+        };
+        std::fs::write(&body_file, body)?;
+        let created = Command::new("gh")
+            .args([
+                "pr",
+                "create",
+                "--draft",
+                "--head",
+                branch,
+                "--base",
+                base,
+                "--title",
+                &title,
+                "--body-file",
+            ])
+            .arg(&body_file)
+            .current_dir(&git.dir)
+            .status()?
+            .success();
+        if !created {
+            bail!("gh pr create failed for {branch}");
+        }
+    }
+    let _ = std::fs::remove_file(text_file);
+    let _ = std::fs::remove_file(body_file);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -260,7 +357,13 @@ mod tests {
         }
     }
     fn cmds(p: &SubmitPlan) -> Vec<String> {
-        p.commands.iter().map(|c| c.join(" ")).collect()
+        p.steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Run(c) => Some(c.join(" ")),
+                Step::CreateRequests(_) => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -285,7 +388,15 @@ mod tests {
     #[test]
     fn no_gh_stack_inits() {
         let p = plan(None, &stack(&["a", "b"]), "a", &[]).unwrap();
-        assert_eq!(cmds(&p), ["gh stack init --base main a b", "git checkout a", "gh stack submit"]);
+        assert_eq!(
+            cmds(&p),
+            [
+                "gh stack init --base main a b",
+                "git checkout a",
+                "gh stack push",
+                "gh stack submit"
+            ]
+        );
         assert!(p.moves_checkout && !p.replaces_remote);
     }
 
@@ -293,7 +404,9 @@ mod tests {
     fn same_branches_just_submit() {
         let c = parse(SUBMITTED).unwrap();
         let p = plan(Some(&c), &stack(&["a", "b"]), "a", &[]).unwrap();
-        assert_eq!(cmds(&p), ["gh stack submit"]);
+        assert_eq!(cmds(&p), ["gh stack push", "gh stack submit"]);
+        let pairs = vec![("a".to_string(), "main".to_string()), ("b".to_string(), "a".to_string())];
+        assert_eq!(p.steps[1], Step::CreateRequests(pairs), "between push and submit");
         assert!(!p.moves_checkout);
     }
 
@@ -301,7 +414,16 @@ mod tests {
     fn append_uses_add() {
         let c = parse(SUBMITTED).unwrap();
         let p = plan(Some(&c), &stack(&["a", "b", "c"]), "a", &[]).unwrap();
-        assert_eq!(cmds(&p), ["git checkout b", "gh stack add c", "git checkout a", "gh stack submit"]);
+        assert_eq!(
+            cmds(&p),
+            [
+                "git checkout b",
+                "gh stack add c",
+                "git checkout a",
+                "gh stack push",
+                "gh stack submit"
+            ]
+        );
     }
 
     #[test]
@@ -328,6 +450,7 @@ mod tests {
                 "gh api -X PATCH repos/{owner}/{repo}/pulls/2 -f base=main --silent",
                 "gh stack init --base main b a",
                 "git checkout a",
+                "gh stack push",
                 "gh stack submit"
             ]
         );
@@ -342,5 +465,28 @@ mod tests {
             cmds(&p)[..3],
             ["git checkout a", "gh stack unstack", "gh stack init --base main a x b"]
         );
+    }
+
+    #[test]
+    fn pr_text_comes_from_the_commits() {
+        let c = |s: &str, b: &str| (s.to_string(), b.to_string());
+        assert_eq!(
+            pr_text(&[c("Add login", "Because.\n\nMore.\n")]),
+            "Add login\n\nBecause.\n\nMore.\n"
+        );
+        assert_eq!(
+            pr_text(&[c("Add login", "Why."), c("Fix typo", "")]),
+            "Add login\n\nAdd login\n\nWhy.\n\nFix typo\n"
+        );
+    }
+
+    #[test]
+    fn edited_text_splits_into_title_and_body() {
+        assert_eq!(
+            parse_pr_text("\n\n  My title \n\n\nBody line 1\n\nBody line 2\n\n\n"),
+            Some(("My title".into(), "Body line 1\n\nBody line 2".into()))
+        );
+        assert_eq!(parse_pr_text("Only a title\n"), Some(("Only a title".into(), String::new())));
+        assert_eq!(parse_pr_text("\n \n"), None);
     }
 }

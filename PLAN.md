@@ -113,6 +113,12 @@ end-to-end test in a temp repo.
       structural change, removing a branch, renaming a branch, a merged
       bottom PR. Record the results in `docs/gh-stack.md`.
 
+## M8 — Pull request text
+
+- [x] `gh stack push`, PR creation from commit messages via the git editor,
+      then `gh stack submit` (`docs/gh-stack.md` §5).
+- [x] Tests: proposed text, title/body split, editor invocation.
+
 ## Still to verify
 
 - Run the open M7 item: `S` against a scratch GitHub repository. The command

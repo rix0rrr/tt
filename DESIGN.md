@@ -168,6 +168,16 @@ by running `gh stack` commands.
   4. otherwise: `gh stack unstack`, retarget affected PRs to trunk,
      `gh stack init`, `gh stack submit`. This replaces the stack on GitHub,
      so it needs confirmation.
+  Each sequence ends with the same three steps: `gh stack push`, create
+  the missing pull requests, `gh stack submit`.
+- **New pull requests get their text from the commits**, because `gh stack
+  submit` would fill them with the repository's template and drop the commit
+  messages (`docs/gh-stack.md` §5). For each branch without an open PR, tt
+  proposes text (one commit: its subject and body; several: the first
+  subject as title, then every commit's subject and body), opens the git
+  editor on it, and creates a draft PR. The first line is the title, the
+  rest the body, with blank lines around either removed. Saving an empty
+  text stops the submit; nothing after that step runs.
 - **submit** suspends the TUI, runs the commands with inherited stdio (gh
   shows its own PR editor), restores the checked-out branch, resumes.
 

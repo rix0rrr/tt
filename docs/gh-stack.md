@@ -123,13 +123,17 @@ branches of the gh stack that shares branches with `T`:
 
 | Situation | Commands | Verified |
 |---|---|---|
-| `G` does not exist | `gh stack init --base <trunk> T…`, restore checkout, `gh stack submit` | [exp] |
-| `G == T` (restack, moved commits, shifted labels) | `gh stack submit` | [exp] |
-| `T` is `G` plus branches on top | check out top of `G`, `gh stack add b` for each, restore checkout, `gh stack submit` (appends to the same GitHub stack) | [exp] |
-| Anything else (insert, reorder, remove, rename) | 1. `gh stack unstack <number>` (or, if `G` was never submitted, `gh stack unstack` from a branch of `G`) 2. retarget to trunk every open PR whose base is not the branch below it in `T` 3. `gh stack init --base <trunk> T…`, restore checkout 4. `gh stack submit` | insert [exp], reorder [exp]; never-submitted `G`, remove and rename not tested |
+| `G` does not exist | `gh stack init --base <trunk> T…`, restore checkout, *publish* | [exp] |
+| `G == T` (restack, moved commits, shifted labels) | *publish* | [exp] |
+| `T` is `G` plus branches on top | check out top of `G`, `gh stack add b` for each, restore checkout, *publish* (appends to the same GitHub stack) | [exp] |
+| Anything else (insert, reorder, remove, rename) | 1. `gh stack unstack <number>` (or, if `G` was never submitted, `gh stack unstack` from a branch of `G`) 2. retarget to trunk every open PR whose base is not the branch below it in `T` 3. `gh stack init --base <trunk> T…`, restore checkout 4. *publish* | insert [exp], reorder [exp]; never-submitted `G`, remove and rename not tested |
 
 tt keeps no copy of a stack that gh manages: it reads the catalog on every
 load (trunk, unmerged branches in order). See `DESIGN.md` §4.
+
+*publish* is always the same three steps: `gh stack push`, create the missing
+PRs (§5), `gh stack submit`. In the experiments for this table the last step
+was a bare `gh stack submit`; the three-step form was tried separately (§5).
 
 Consequences for tt:
 
@@ -143,7 +147,47 @@ Consequences for tt:
 - tt cannot see a stack on GitHub that is not in the local catalog. After
   cloning, run `gh stack checkout <pr>` once.
 
-## 5. Not covered
+## 5. Pull request text
+
+How `submit` fills a **new** PR (v0.3.0): [src]
+
+- **Body.** If the repository has a pull request template, the template is
+  the whole body and the commit message is discarded. Only without a
+  template is the commit body used (plus a "created with GitHub Stacks CLI"
+  footer).
+- **Title.** The commit subject if the branch has exactly one commit,
+  otherwise the branch name with `-` and `_` turned into spaces.
+- No flag, environment variable or config key changes this. The interactive
+  editor lets you retype each one by hand.
+
+`submit` never touches the title or body of a PR that already exists. So tt
+creates the PRs itself, from the commit messages, before `submit` runs:
+
+1. `gh stack push` pushes every branch gh tracks; it works before any PR
+   exists. [exp]
+2. `gh pr create --draft --head <branch> --base <branch below> --title …
+   --body-file …`, bottom to top. (`gh pr create` works on gh 2.70, unlike
+   `gh pr edit`.) [exp]
+3. `gh stack submit`.
+
+**No second `gh stack init` is needed.** `submit` looks up the open PR for
+each branch by branch name at the moment it runs, records it in the catalog
+and links the stack. Tried in both situations: [exp]
+
+- A stack never submitted: `init`, `push`, two PRs created with `gh pr
+  create`, then `submit --auto`. Output: "PR #11 … is up to date", "PR #12 …
+  is up to date", "Stack created on GitHub with 2 PRs". Titles and bodies
+  were kept. The catalog had no `pullRequest` entries before and had both
+  after.
+- A stack already on GitHub: `add` a third branch, `push`, `gh pr create`,
+  `submit --auto`. Output: "Stack updated on GitHub with 3 PRs" (same stack
+  number).
+
+Not tried: the interactive `submit` (without `--auto`) in this situation.
+The source skips its editor when no branch lacks a PR, which is the case
+after step 2.
+
+## 6. Not covered
 
 Not tested: merging (and the server-side rebase that follows), merge queues,
 `gh stack sync` with diverged stacks, retargeted stacks, worktrees, forks

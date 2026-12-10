@@ -7,10 +7,28 @@ use anyhow::Result;
 
 pub mod github;
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    /// A command, as argv.
+    Run(Vec<String>),
+    /// Create a pull request for each (branch, base branch) that has none yet,
+    /// after the user has edited its title and description.
+    CreateRequests(Vec<(String, String)>),
+}
+
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Step::Run(argv) => write!(f, "{}", argv.join(" ")),
+            Step::CreateRequests(_) => write!(f, "(open your editor for each new pull request, then create it)"),
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct SubmitPlan {
-    /// Commands to run in order, as argv.
-    pub commands: Vec<Vec<String>>,
+    /// What to do, in order.
+    pub steps: Vec<Step>,
     /// The stack on the forge is deleted and recreated.
     pub replaces_remote: bool,
     /// The commands move the checkout, so the working tree must be clean.

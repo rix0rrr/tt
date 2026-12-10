@@ -71,6 +71,21 @@ impl Git {
         Ok(self.cmd(args).envs(env.iter().copied()).status()?.success())
     }
 
+    /// Open the user's git editor (`core.editor`, `$VISUAL`, `$EDITOR`) on a file.
+    /// False if the editor exited with an error.
+    pub fn edit(&self, path: &Path) -> Result<bool> {
+        let editor = self.run(&["var", "GIT_EDITOR"])?;
+        // The editor setting is a shell snippet, as git itself treats it.
+        let status = Command::new("sh")
+            .arg("-c")
+            .arg(format!("{editor} \"$1\""))
+            .arg("sh")
+            .arg(path)
+            .current_dir(&self.dir)
+            .status()?;
+        Ok(status.success())
+    }
+
     /// Feed `input` to git on stdin.
     pub fn run_stdin(&self, args: &[&str], input: &str) -> Result<String> {
         use std::io::Write;
