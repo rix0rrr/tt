@@ -21,7 +21,7 @@ fn run(r: &Repo, op: Op) -> Outcome {
     let v = view(r);
     let stack = v.stack.unwrap();
     let plan = ops::plan(&stack, &v.layout.unwrap(), &op).unwrap_or_else(|e| panic!("{op:?}: {e}"));
-    ops::execute(&r.git, &stack, &plan).unwrap()
+    ops::execute(&r.git, &NoForge, &stack, &plan).unwrap()
 }
 
 fn sha_of(r: &Repo, subject: &str) -> String {
@@ -274,7 +274,7 @@ fn undo_restores_refs_and_state() {
         },
     );
     assert_ne!(r.g(&["rev-parse", "c"]), before[2]);
-    ops::undo(&r.git).unwrap();
+    ops::undo(&r.git, &NoForge).unwrap();
     let after: Vec<String> = ["a", "b", "c"].iter().map(|b| r.g(&["rev-parse", b])).collect();
     assert_eq!(after, before);
     assert_eq!(view(&r).stack.unwrap().names(), ["a", "b", "c"]);
@@ -292,7 +292,7 @@ fn undo_restores_refs_and_state() {
     )
     .unwrap();
     assert!(
-        ops::execute(&r.git, &stack, &rename).is_err(),
+        ops::execute(&r.git, &NoForge, &stack, &rename).is_err(),
         "cannot rename onto an existing branch"
     );
 }
@@ -329,7 +329,7 @@ fn dirty_tree_blocks_rewrites_but_restack_stashes() {
     )
     .unwrap();
     assert!(
-        ops::execute(&r.git, &stack, &plan)
+        ops::execute(&r.git, &NoForge, &stack, &plan)
             .unwrap_err()
             .to_string()
             .contains("commit or stash")
@@ -410,7 +410,7 @@ fn stash_that_no_longer_applies_is_kept() {
     let v = view(&r);
     let stack = v.stack.unwrap();
     let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: Some("b".into()) }).unwrap();
-    let err = ops::execute(&r.git, &stack, &plan).unwrap_err().to_string();
+    let err = ops::execute(&r.git, &NoForge, &stack, &plan).unwrap_err().to_string();
     assert!(err.contains("still in `git stash`"), "{err}");
     assert_eq!(r.git.current_branch().unwrap(), "b");
     assert_eq!(

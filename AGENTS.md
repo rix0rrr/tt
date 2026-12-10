@@ -34,6 +34,10 @@ All four must be clean before a commit.
   libgit2, no gix.
 - **Nothing outside `src/forge/` knows about GitHub**, `gh`, or
   `.git/gh-stack`. Talk to the `Forge` trait.
+- **Never copy a forge-managed stack into tt's state.** Its branch list is
+  read from the forge on every load (DESIGN §4). All saving goes through
+  `state::save_stack`, which decides where a stack lives; do not write
+  `state.json` stacks any other way.
 - **Never write `.git/gh-stack` or any other `gh-stack*` file.** Read it;
   change it only by running `gh stack` commands. If a workflow seems to
   need a direct write, stop and ask the user.
@@ -66,7 +70,8 @@ All four must be clean before a commit.
   takes plain chars and a `Screen`, so tests drive it without a terminal.
 - A test that needs the stack to be known before history diverges calls
   `view()` first, as a user would have run `tt` once.
-- Tests never call `gh` or the network. Experiments against GitHub are
+- Tests never call `gh` or the network. Forge-managed stacks are tested by
+  writing a `.git/gh-stack` file into the temp repo (`tests/pointer.rs`). Experiments against GitHub are
   manual, use a scratch repository, and clean up after themselves. `forge/github.rs` is tested against
   fixture files.
 

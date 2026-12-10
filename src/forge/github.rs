@@ -79,7 +79,13 @@ fn catalog(git: &Git) -> Result<Option<Catalog>> {
 }
 
 fn import(catalog: &Catalog, branch: &str) -> Option<Stack> {
-    let s = catalog.stacks.iter().find(|s| s.branches.iter().any(|b| b.branch == branch))?;
+    // A trunk can carry several stacks; it only identifies one if it is the only one.
+    let on_trunk: Vec<&GhStack> = catalog.stacks.iter().filter(|s| s.trunk.branch == branch).collect();
+    let s = catalog
+        .stacks
+        .iter()
+        .find(|s| s.branches.iter().any(|b| b.branch == branch))
+        .or(if on_trunk.len() == 1 { on_trunk.first().copied() } else { None })?;
     Some(Stack {
         trunk: s.trunk.branch.clone(),
         branches: s
@@ -263,6 +269,12 @@ mod tests {
         assert_eq!(s.names(), ["a", "b"]);
         assert_eq!(s.branches[1].base, "1");
         assert_eq!(s.trunk, "main");
+    }
+
+    #[test]
+    fn import_from_trunk_when_it_carries_one_stack() {
+        assert_eq!(import(&parse(SUBMITTED).unwrap(), "main").unwrap().names(), ["a", "b"]);
+        assert!(import(&parse(SUBMITTED).unwrap(), "other").is_none());
     }
 
     #[test]

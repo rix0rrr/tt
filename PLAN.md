@@ -25,6 +25,7 @@ tests/common/       temp-repo builder and a forge stub
 tests/stack.rs      model, reconcile and operations end to end
 tests/staging.rs    file and hunk staging
 tests/app.rs        key sequences against `App`, rendered to a buffer
+tests/pointer.rs    forge-managed stacks: follow `.git/gh-stack`, pending copies, conflicts
 ```
 
 ## M0 — Scaffolding

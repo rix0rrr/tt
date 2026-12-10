@@ -4,6 +4,7 @@ use crate::forge::Forge;
 use crate::git::{Git, Graph, Snapshot, read};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -33,10 +34,49 @@ impl Stack {
     }
 }
 
+/// A stack whose branch list tt holds itself.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Stored {
+    #[serde(flatten)]
+    pub stack: Stack,
+    /// Set when this is a copy of a forge-managed stack with unpublished
+    /// structure changes: the forge's branch list the copy was made from.
+    #[serde(default)]
+    pub forge_names: Option<Vec<String>>,
+}
+
+/// `state.json`. Stacks the forge manages are not in here: they are read from
+/// the forge on every load, so there is no copy that can go stale.
 #[derive(Serialize, Deserialize, Default, Debug)]
 pub struct State {
     pub version: u32,
-    pub stacks: Vec<Stack>,
+    pub stacks: Vec<Stored>,
+    /// Base commit per branch of forge-managed stacks. The forge's own base
+    /// values lag behind what tt does; this holds no structure.
+    #[serde(default)]
+    pub bases: HashMap<String, String>,
+}
+
+/// Who holds a stack's branch list.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Managed {
+    /// tt. The forge does not know this stack.
+    #[default]
+    Own,
+    /// The forge. tt follows it.
+    Forge,
+    /// The forge, but tt holds a copy with structure changes not yet published.
+    Pending,
+    /// As `Pending`, and the forge's stack changed in the meantime.
+    Conflict,
+}
+
+#[derive(Debug)]
+pub struct Found {
+    pub stack: Stack,
+    pub managed: Managed,
+    /// Must be saved even if reconcile changes nothing.
+    pub fresh: bool,
 }
 
 /// Refs and state as they were before the last operation.
@@ -96,21 +136,57 @@ pub fn remove(git: &Git, name: &str) {
 
 pub fn load(git: &Git) -> Result<State> {
     Ok(load_json(git, "state.json")?.unwrap_or(State {
-        version: 1,
-        stacks: vec![],
+        version: 2,
+        ..Default::default()
     }))
 }
 
-/// Replace the stack that shares a branch with `stack` (or add it) and save.
-pub fn save_stack(git: &Git, stack: &Stack, also_replacing: &Stack) -> Result<()> {
+fn forge_stack(git: &Git, forge: &dyn Forge, names: &[String]) -> Option<Stack> {
+    names.iter().find_map(|n| forge.import(git, n).unwrap_or(None))
+}
+
+fn same_structure(a: &Stack, b: &Stack) -> bool {
+    a.trunk == b.trunk && a.names() == b.names()
+}
+
+/// Save `stack`, replacing whatever shares a branch with it or with
+/// `also_replacing`. This is the one place that decides where a stack lives:
+/// if the forge has the same branch list, only base commits are kept and the
+/// forge stays in charge; otherwise tt keeps the list.
+pub fn save_stack(git: &Git, forge: &dyn Forge, stack: &Stack, also_replacing: &Stack) -> Result<()> {
     let mut st = load(git)?;
-    st.stacks.retain(|s| {
-        !s.branches
+    let touched = |s: &Stored| {
+        s.stack
+            .branches
             .iter()
             .any(|b| stack.index_of(&b.name).is_some() || also_replacing.index_of(&b.name).is_some())
-    });
-    if !stack.branches.is_empty() {
-        st.stacks.push(stack.clone());
+    };
+    let copied_from = st.stacks.iter().find(|s| touched(s)).and_then(|s| s.forge_names.clone());
+    st.stacks.retain(|s| !touched(s));
+    let theirs = forge_stack(git, forge, &[stack.names(), also_replacing.names()].concat());
+    match theirs {
+        Some(t) if same_structure(&t, stack) => {
+            let local = git.local_branches()?;
+            st.bases.retain(|name, _| local.contains(name));
+            st.bases.extend(stack.branches.iter().map(|b| (b.name.clone(), b.base.clone())));
+        }
+        _ if stack.branches.is_empty() => {}
+        theirs => st.stacks.push(Stored {
+            stack: stack.clone(),
+            forge_names: theirs.map(|t| copied_from.unwrap_or(t.names())),
+        }),
+    }
+    st.version = 2;
+    save_json(git, "state.json", &st)
+}
+
+/// Keep tt's unpublished copy although the forge's stack changed: remember
+/// the forge's current list, so the question is not asked again.
+pub fn keep_mine(git: &Git, forge: &dyn Forge, stack: &Stack) -> Result<()> {
+    let mut st = load(git)?;
+    let theirs = forge_stack(git, forge, &stack.names()).map(|t| t.names());
+    for s in st.stacks.iter_mut().filter(|s| same_structure(&s.stack, stack)) {
+        s.forge_names = theirs.clone();
     }
     save_json(git, "state.json", &st)
 }
@@ -211,20 +287,56 @@ pub fn effective_branch(git: &Git, snap: &Snapshot) -> Option<String> {
     })
 }
 
-/// The current stack as stored: from state, else the forge, else inferred.
-/// The flag says it is new and must be saved.
-pub fn find_stack(git: &Git, forge: &dyn Forge, snap: &Snapshot) -> Result<Option<(Stack, bool)>> {
-    let st = load(git)?;
+/// The current stack: tt's own (or its unpublished copy), else the forge's,
+/// else inferred from history. Not yet reconciled with git.
+pub fn find_stack(git: &Git, forge: &dyn Forge, snap: &Snapshot) -> Result<Option<Found>> {
+    let mut st = load(git)?;
+    if st.version < 2 {
+        // Before version 2 tt copied forge stacks, and the copies went stale.
+        st.stacks.retain(|s| forge_stack(git, forge, &s.stack.names()).is_none());
+        st.version = 2;
+        save_json(git, "state.json", &st)?;
+    }
+    let classify = |s: &Stored| -> Found {
+        let managed = match forge_stack(git, forge, &s.stack.names()) {
+            None => Managed::Own,
+            Some(t) if same_structure(&t, &s.stack) => Managed::Forge,
+            Some(t) if s.forge_names.as_ref() == Some(&t.names()) => Managed::Pending,
+            Some(_) => Managed::Conflict,
+        };
+        // A copy that matches the forge again (after submit) is dropped by saving it.
+        Found {
+            stack: s.stack.clone(),
+            managed,
+            fresh: managed == Managed::Forge,
+        }
+    };
     let branch = effective_branch(git, snap);
-    let found = branch
+    if let Some(own) = branch
         .as_ref()
-        .and_then(|b| st.stacks.iter().find(|s| s.index_of(b).is_some()))
-        // Not on a stack branch (e.g. on trunk): show the only stack there is.
-        .or(if st.stacks.len() == 1 { st.stacks.first() } else { None })
-        .cloned();
-    Ok(match (found, branch) {
-        (Some(s), _) => Some((s, false)),
-        (None, Some(b)) => forge.import(git, &b).unwrap_or(None).or_else(|| infer(git, &b)).map(|s| (s, true)),
-        (None, None) => None,
-    })
+        .and_then(|b| st.stacks.iter().find(|s| s.stack.index_of(b).is_some()))
+    {
+        return Ok(Some(classify(own)));
+    }
+    if let Some(mut theirs) = branch.as_ref().and_then(|b| forge.import(git, b).unwrap_or(None)) {
+        for b in &mut theirs.branches {
+            if let Some(base) = st.bases.get(&b.name) {
+                b.base = base.clone();
+            }
+        }
+        return Ok(Some(Found {
+            stack: theirs,
+            managed: Managed::Forge,
+            fresh: false,
+        }));
+    }
+    // Not on a stack branch: show the only stack there is.
+    if let [only] = st.stacks.as_slice() {
+        return Ok(Some(classify(only)));
+    }
+    Ok(branch.and_then(|b| infer(git, &b)).map(|stack| Found {
+        stack,
+        managed: Managed::Own,
+        fresh: true,
+    }))
 }

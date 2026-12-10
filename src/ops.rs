@@ -1,5 +1,6 @@
 //! Stack operations: pure planning (`plan`) and the one executor (`execute`).
 
+use crate::forge::Forge;
 use crate::git::Git;
 use crate::state::{self, Branch, PendingOp, Stack, Undo};
 use anyhow::{Context, Result, bail};
@@ -423,7 +424,7 @@ pub enum Outcome {
 }
 
 /// Run a plan. `prev` is the stack before the operation.
-pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
+pub fn execute(git: &Git, forge: &dyn Forge, prev: &Stack, plan: &Plan) -> Result<Outcome> {
     if git.rebase_dir().is_some() {
         bail!("a rebase is in progress; finish it first");
     }
@@ -462,7 +463,7 @@ pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
         }
         false => None,
     };
-    let result = apply(git, prev, plan, current, moves_current, &stash);
+    let result = apply(git, forge, prev, plan, current, moves_current, &stash);
     // If it failed before the rebase took over, the stash is still ours to restore.
     if let (Err(_), Some(sha)) = (&result, &stash)
         && state::load_json::<PendingOp>(git, "op.json")?.is_none()
@@ -486,7 +487,15 @@ fn pop_stash(git: &Git, sha: &str) -> bool {
     git.ok(&["stash", "pop", "--quiet", "--index", &entry]) || git.ok(&["stash", "pop", "--quiet", &entry])
 }
 
-fn apply(git: &Git, prev: &Stack, plan: &Plan, current: Option<String>, moves_current: bool, stash: &Option<String>) -> Result<Outcome> {
+fn apply(
+    git: &Git,
+    forge: &dyn Forge,
+    prev: &Stack,
+    plan: &Plan,
+    current: Option<String>,
+    moves_current: bool,
+    stash: &Option<String>,
+) -> Result<Outcome> {
     // Snapshot every branch this plan can touch.
     let mut names = prev.names();
     names.extend(plan.stack.names());
@@ -526,7 +535,7 @@ fn apply(git: &Git, prev: &Stack, plan: &Plan, current: Option<String>, moves_cu
     }
 
     let Some(rb) = &plan.rebase else {
-        state::save_stack(git, &plan.stack, prev)?;
+        state::save_stack(git, forge, &plan.stack, prev)?;
         if let Some(b) = &plan.checkout {
             git.run(&["checkout", "--quiet", b])?;
         }
@@ -576,7 +585,7 @@ fn apply(git: &Git, prev: &Stack, plan: &Plan, current: Option<String>, moves_cu
     if git.rebase_dir().is_some() {
         return Ok(Outcome::RebaseStopped);
     }
-    let stash_ok = settle(git)?.is_none_or(|(_, stash_ok)| stash_ok);
+    let stash_ok = settle(git, forge)?.is_none_or(|(_, stash_ok)| stash_ok);
     match (failure, stash_ok) {
         (Some(msg), _) => bail!(msg),
         (None, false) => bail!("done, but {STASH_CONFLICT}"),
@@ -587,7 +596,7 @@ fn apply(git: &Git, prev: &Stack, plan: &Plan, current: Option<String>, moves_cu
 /// Settle a tt-initiated rebase once git is done with it: save the state,
 /// go to the right branch, restore stashed changes.
 /// Returns (aborted, stash restored cleanly), or None if there was nothing to settle.
-fn settle(git: &Git) -> Result<Option<(bool, bool)>> {
+fn settle(git: &Git, forge: &dyn Forge) -> Result<Option<(bool, bool)>> {
     if git.rebase_dir().is_some() {
         return Ok(None);
     }
@@ -596,7 +605,7 @@ fn settle(git: &Git) -> Result<Option<(bool, bool)>> {
     };
     let aborted = git.branch_tip(&op.rebased_branch).unwrap_or_default() == op.rebased_tip_before;
     if !aborted {
-        state::save_stack(git, &op.next, &op.prev)?;
+        state::save_stack(git, forge, &op.next, &op.prev)?;
     }
     let land_on = match (&op.on_success, aborted) {
         (Some(b), false) => Some(b),
@@ -616,8 +625,8 @@ fn settle(git: &Git) -> Result<Option<(bool, bool)>> {
 }
 
 /// `settle`, described in words for the user.
-pub fn finish_pending(git: &Git) -> Result<Option<String>> {
-    Ok(settle(git)?.map(|(aborted, stash_ok)| {
+pub fn finish_pending(git: &Git, forge: &dyn Forge) -> Result<Option<String>> {
+    Ok(settle(git, forge)?.map(|(aborted, stash_ok)| {
         let what = if aborted {
             "rebase aborted; nothing changed"
         } else {
@@ -631,7 +640,7 @@ pub fn finish_pending(git: &Git) -> Result<Option<String>> {
     }))
 }
 
-pub fn undo(git: &Git) -> Result<()> {
+pub fn undo(git: &Git, forge: &dyn Forge) -> Result<()> {
     let u: Undo = state::load_json(git, "undo.json")?.context("nothing to undo")?;
     if git.rebase_dir().is_some() {
         bail!("a rebase is in progress; finish or abort it first");
@@ -661,7 +670,7 @@ pub fn undo(git: &Git) -> Result<()> {
             })
             .collect(),
     };
-    state::save_stack(git, &u.stack, &touched)?;
+    state::save_stack(git, forge, &u.stack, &touched)?;
     state::remove(git, "undo.json");
     Ok(())
 }

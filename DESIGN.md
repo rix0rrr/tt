@@ -96,11 +96,43 @@ branches above then show "needs restack" and restack cleanly because their
 
 ## 4. State and the forge boundary
 
-`tt` owns its state. Files live in `$(git rev-parse --git-common-dir)/tt/`:
+**A stack's branch list lives in exactly one place.** Either the forge
+manages it, and `tt` reads it from the forge on every load and keeps no copy;
+or `tt` holds it. There is never a copy that can drift from the forge
+unnoticed. (An earlier version copied the forge's stack on first import;
+after `gh stack` merged and rebased branches, `tt` kept showing the stale
+copy.)
+
+| A stack is… | Branch list held by | When |
+|---|---|---|
+| **Own** | `tt` (`state.json`) | The forge does not know these branches. |
+| **Forge** | the forge | The forge has a stack for the current branch. Trunk, names, order and merged flags are read each load; merged branches are left out. |
+| **Pending** | `tt`, as a copy | You changed the *structure* of a forge stack in `tt` (add, remove, rename, delete or reorder branches) and have not published it. A note says so: `S` publishes, `I` discards. |
+| **Conflict** | `tt`, as a copy | As Pending, and the forge's stack changed since the copy was made. `tt e` asks whose wins; plain `tt` prints a warning. |
+
+Rules, all implemented in `state::save_stack` and `state::find_stack`:
+
+- Saving a stack whose trunk and branch names equal the forge's stores
+  nothing but base commits. So operations that keep the branch list
+  (restack, move commit, shift label, squash, reword, drop) leave a forge
+  stack with the forge, and undoing a structure change or publishing it
+  (after which the forge's list matches) drops the copy automatically.
+- Saving a different branch list stores a copy, remembering the forge's
+  branch list it was made from. That is how Conflict is detected.
+- From trunk, the forge's stack is shown if trunk carries exactly one.
+
+**Base cache.** For forge stacks `tt` keeps one thing: `bases`, a map from
+branch to base commit. The forge's own base values are refreshed only by its
+own commands and never move backwards, so they cannot describe, for example,
+a commit moved from one branch into the one above. The cache holds no
+structure: it cannot disagree with the forge about which branches exist, and
+reconcile (§3) repairs a cached base that no longer fits.
+
+Files live in `$(git rev-parse --git-common-dir)/tt/`:
 
 | File | Content |
 |---|---|
-| `state.json` | `{ version, stacks: [Stack] }` |
+| `state.json` | `{ version: 2, stacks: [own and pending stacks], bases: {branch: sha} }`. Version 1 files are migrated: copies of forge stacks are dropped. |
 | `undo.json` | Snapshot taken before the last operation (§7). |
 | `op.json` | Present only while a `tt`-initiated rebase is unfinished (§7). |
 
@@ -143,24 +175,22 @@ Submit preconditions: the stack is fully restacked, no branch is empty, the
 current branch is in the stack, and for sequences 1, 3 and 4 the working
 tree is clean (gh moves the checkout).
 
-When the forge's stack differs from tt's (e.g. after `gh stack sync` pulled
-in new branches), the timeline header says so, and a key replaces tt's stack
-with a fresh import.
 
 ### Where a stack comes from
 
-When `state.json` has no stack containing the current branch:
+In this order:
 
-1. `Forge::import`, if it returns one.
-2. Otherwise infer from history. Below: local branches that are ancestors
-   of the current branch and not of trunk. Above: branches that contain the
-   current branch or forked from an earlier tip of it (`merge-base
-   --fork-point`, so a commit added mid-stack does not hide them), if they
-   form a single chain. Order by distance from trunk.
-3. Otherwise there is no stack: `tt` says so; in `tt e` the user can start
+1. An own or pending stack in `state.json` containing the current branch.
+2. The forge's stack for the current branch (`Forge::import`).
+3. If not on a stack branch: the only stack in `state.json`, if there is
+   exactly one.
+4. Inferred from history, and saved as an own stack. Below: local branches
+   that are ancestors of the current branch and not of trunk. Above: branches
+   that contain the current branch or forked from an earlier tip of it
+   (`merge-base --fork-point`, so a commit added mid-stack does not hide
+   them), if they form a single chain. Order by distance from trunk.
+5. Otherwise there is no stack: `tt` says so; in `tt e` the user can start
    one by adding branches.
-
-After that, `state.json` is the source of truth until the user re-imports.
 
 ## 5. Timeline view
 
@@ -305,7 +335,7 @@ uses exactly the same path. Requires git 2.38.
 | Delete gone branch | See §3: the branch above keeps its `base`, so restack drops the commits. |
 | Fetch | `git fetch --prune`, then fast-forward trunk (`git fetch <remote> <trunk>:<trunk>`, or `merge --ff-only` when trunk is checked out). |
 | Submit | Show the `Forge::plan_submit` commands, confirm, `Forge::submit`. |
-| Re-import | Replace tt's stack with `Forge::import`. |
+| Discard structure changes | Drop the pending copy and follow the forge's stack again. |
 | Undo | Restore `undo.json`. |
 
 For squash and reword the TUI is suspended while git runs the editor.
@@ -351,7 +381,7 @@ again (best effort) and `op.json` is deleted.
 | `c` | Check out selected branch, restacking up to it if needed | — |
 | `f` | Fetch | — |
 | `S` | Submit | — |
-| `I` | Re-import stack from forge | — |
+| `I` | Discard unpublished structure changes | — |
 | `u` | Undo | — |
 | `r` | Reload | Reload |
 | `?` | Help | Help |

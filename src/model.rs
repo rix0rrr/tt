@@ -4,7 +4,7 @@ use crate::forge::Forge;
 use crate::git::{Git, Graph, Snapshot};
 use crate::ops::{LBranch, Layout};
 use crate::rebase::{self, Item, RebaseState};
-use crate::state::{self, Stack};
+use crate::state::{self, Managed, Stack};
 use anyhow::Result;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +80,8 @@ pub struct View {
     pub notes: Vec<String>,
     /// Why the stack cannot be modified, if so.
     pub readonly: Option<String>,
+    /// Who holds the stack's branch list.
+    pub managed: Managed,
 }
 
 fn short(sha: &str) -> String {
@@ -302,7 +304,7 @@ fn rebase_rows(git: &Git, snap: &Snapshot, graph: &Graph, rb: &RebaseState, belo
 
 pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
     // Settle a rebase that tt started and the user finished elsewhere.
-    let settled = crate::ops::finish_pending(git)?;
+    let settled = crate::ops::finish_pending(git, forge)?;
     let snap = Snapshot::load(git)?;
     let mut view = View {
         head_branch: snap.branch.clone(),
@@ -314,18 +316,19 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
     // One `git log` covers the stack's branches, their remote counterparts and HEAD.
     let found = state::find_stack(git, forge, &snap)?;
     let mut tips: Vec<&str> = vec![&snap.head];
-    for b in found.iter().flat_map(|(s, _)| &s.branches) {
+    for b in found.iter().flat_map(|f| &f.stack.branches) {
         tips.extend(snap.tip(&b.name));
         tips.extend(snap.remote_tip(&b.name).flatten());
     }
-    let trunk_tip = found.as_ref().and_then(|(s, _)| snap.tip(&s.trunk)).unwrap_or_default();
+    let trunk_tip = found.as_ref().and_then(|f| snap.tip(&f.stack.trunk)).unwrap_or_default();
     let graph = Graph::load(git, &tips, trunk_tip);
 
-    if let Some((mut stack, fresh)) = found {
+    if let Some(state::Found { mut stack, managed, fresh }) = found {
         let before = stack.clone();
         if view.rebase.is_none() && (state::reconcile(git, &mut stack, &snap, &graph) || fresh) {
-            state::save_stack(git, &stack, &before)?;
+            state::save_stack(git, forge, &stack, &before)?;
         }
+        view.managed = managed;
         view.stack = (!stack.branches.is_empty()).then_some(stack);
     }
 
@@ -362,11 +365,13 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
         view.readonly = Some("the stack contains merge commits; tt shows it read-only".into());
         view.notes.push("Merge commits in this stack: read-only.".into());
     }
-    if let Some(theirs) = stack.names().iter().find_map(|n| forge.import(git, n).unwrap_or(None))
-        && theirs.names() != stack.names()
-    {
-        view.notes
-            .push("The forge's stack has different branches. S publishes tt's, I takes the forge's.".into());
+    match view.managed {
+        Managed::Pending => view.notes.push("Unpublished structure changes: S publishes them, I discards them.".into()),
+        Managed::Conflict => view.notes.push(
+            "The forge's stack changed while you have unpublished structure changes. Choose in `tt e`: I takes the forge's, S publishes yours."
+                .into(),
+        ),
+        Managed::Own | Managed::Forge => {}
     }
     view.layout = Some(layout);
     Ok(view)

@@ -128,6 +128,9 @@ branches of the gh stack that shares branches with `T`:
 | `T` is `G` plus branches on top | check out top of `G`, `gh stack add b` for each, restore checkout, `gh stack submit` (appends to the same GitHub stack) | [exp] |
 | Anything else (insert, reorder, remove, rename) | 1. `gh stack unstack <number>` (or, if `G` was never submitted, `gh stack unstack` from a branch of `G`) 2. retarget to trunk every open PR whose base is not the branch below it in `T` 3. `gh stack init --base <trunk> T…`, restore checkout 4. `gh stack submit` | insert [exp], reorder [exp]; never-submitted `G`, remove and rename not tested |
 
+tt keeps no copy of a stack that gh manages: it reads the catalog on every
+load (trunk, unmerged branches in order). See `DESIGN.md` §4.
+
 Consequences for tt:
 
 - The current branch must be in the stack when `submit` runs, and `init` /

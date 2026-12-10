@@ -7,7 +7,7 @@ use crate::forge::{Forge, SubmitPlan};
 use crate::git::Git;
 use crate::model::{self, Kind, Label, Row, View};
 use crate::ops::{self, Op, Outcome};
-use crate::state::{self, Branch, Stack};
+use crate::state::{self, Branch, Managed, Stack};
 use anyhow::{Context, Result, bail};
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -49,6 +49,8 @@ enum Prompt {
         lines: Vec<String>,
         then: Action,
     },
+    /// The forge's stack changed under unpublished changes: whose wins?
+    Conflict,
     /// Choose an existing branch to insert into the stack at index `at`.
     Pick {
         items: Vec<String>,
@@ -70,7 +72,7 @@ const HELP: &[&str] = &[
     "b        add branch at commit    a  add existing branch to stack",
     "n        rename branch   D       delete unpushed or gone branch",
     "c        check out branch (restacking up to it if needed)   f  fetch",
-    "S        submit to forge I       take the forge's stack",
+    "S        submit to forge I       drop unpublished structure changes",
     "r        reload          q Esc   quit / close",
     "",
     "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage",
@@ -156,6 +158,9 @@ impl App {
             self.explorer = None;
         }
         self.fingerprint = self.fingerprint();
+        if self.view.managed == Managed::Conflict && self.prompt.is_none() && self.mode == Mode::Edit {
+            self.prompt = Some(Prompt::Conflict);
+        }
     }
 
     /// Called once a second: follow what happens in other terminals.
@@ -279,7 +284,7 @@ impl App {
             if plan.interactive {
                 screen.suspend();
             }
-            let outcome = ops::execute(&self.git, stack, &plan);
+            let outcome = ops::execute(&self.git, self.forge.as_ref(), stack, &plan);
             if plan.interactive {
                 screen.resume();
             }
@@ -397,16 +402,21 @@ impl App {
         Ok(())
     }
 
+    /// Drop tt's unpublished copy and follow the forge's stack again.
     fn import(&mut self) -> Result<()> {
+        if self.view.managed == Managed::Forge {
+            bail!("already following the forge's stack");
+        }
         let mut names = self.view.stack.as_ref().map(|s| s.names()).unwrap_or_default();
         names.extend(self.view.head_branch.clone());
         let theirs = names
             .iter()
             .find_map(|n| self.forge.import(&self.git, n).unwrap_or(None))
             .context("the forge has no stack for these branches")?;
-        state::save_stack(&self.git, &theirs, self.view.stack.as_ref().unwrap_or(&Stack::default()))?;
+        let mine = self.view.stack.clone().unwrap_or_default();
+        state::save_stack(&self.git, self.forge.as_ref(), &theirs, &mine)?;
         self.reload();
-        self.msg = "took the forge's stack".into();
+        self.msg = "following the forge's stack".into();
         Ok(())
     }
 
@@ -439,7 +449,7 @@ impl App {
             trunk: state::detect_trunk(&self.git),
             branches: vec![Branch { name, base: String::new() }],
         };
-        state::save_stack(&self.git, &stack, &Stack::default())?;
+        state::save_stack(&self.git, self.forge.as_ref(), &stack, &Stack::default())?;
         self.reload();
         Ok(())
     }
@@ -515,7 +525,7 @@ impl App {
             's' => self.run_op(Op::Squash { sha: self.sel_commit()? }, screen),
             'w' => self.run_op(Op::Reword { sha: self.sel_commit()? }, screen),
             'u' => {
-                ops::undo(&self.git)?;
+                ops::undo(&self.git, self.forge.as_ref())?;
                 self.reload();
                 self.msg = "undone".into();
             }
@@ -602,6 +612,18 @@ impl App {
             Some(Prompt::Confirm { then, .. }) if c == 'y' => match then {
                 Action::Op(op) => self.run_op(op, screen),
                 Action::Submit(plan) => self.submit(&plan, screen),
+            },
+            Some(Prompt::Conflict) => match c {
+                'y' => self.try_or_msg(|app| app.import()),
+                'n' => self.try_or_msg(|app| {
+                    state::keep_mine(&app.git, app.forge.as_ref(), app.view.stack.as_ref().context("there is no stack")?)?;
+                    app.reload();
+                    app.msg = "kept your changes; S publishes them".into();
+                    Ok(())
+                }),
+                // Decide later: the note stays, and I / S still work.
+                '\x1b' => {}
+                _ => self.prompt = Some(Prompt::Conflict),
             },
             Some(Prompt::Pick { items, idx, at }) => match c {
                 '\x1b' | 'q' => {}
@@ -695,6 +717,21 @@ impl App {
         let (title, lines): (&str, Vec<String>) = match &self.prompt {
             None => return,
             Some(Prompt::Help) => ("Keys", HELP.iter().map(|s| s.to_string()).collect()),
+            Some(Prompt::Conflict) => (
+                "The forge's stack changed",
+                [
+                    "You have structure changes that are not published, and the",
+                    "forge's stack has changed since you made them.",
+                    "",
+                    "y: take the forge's stack (your structure changes are dropped;",
+                    "   branches and commits are untouched)",
+                    "n: keep yours (S will publish it, replacing the forge's)",
+                    "Esc: decide later",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            ),
             Some(Prompt::Confirm { lines, .. }) => ("Confirm", lines.clone()),
             Some(Prompt::Input { title, buf, .. }) => (
                 title.as_str(),
