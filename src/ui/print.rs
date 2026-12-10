@@ -11,6 +11,7 @@ fn sgr(fg: Color, m: Modifier) -> String {
         Color::Red => "31".to_string(),
         Color::Green => "32".to_string(),
         Color::Yellow => "33".to_string(),
+        Color::LightYellow => "93".to_string(),
         Color::Blue => "34".to_string(),
         Color::Cyan => "36".to_string(),
         Color::Indexed(n) => format!("38;5;{n}"),
