@@ -253,8 +253,13 @@ Top of the stack is at the top of the screen, trunk at the bottom.
   `(merged)`, and its commits are gray too. This is display only: the label
   cannot be selected as a branch and the commits cannot be operated on. It
   disappears once trunk has the merge and the stack is restacked.
-- Markers next to a branch: `↑n ↓n` ahead/behind upstream, `⇅` diverged
-  (needs force push), `✗` upstream gone, none for unpushed.
+- **Remote status column.** Between the branch column and the commits, in
+  gray: `↑n` the branch has n commits its remote copy lacks (push needed),
+  `↓n` the remote has n commits the branch lacks, `⇅` both (a force push is
+  needed), `✗` (red) the upstream branch was deleted. Empty for a branch
+  that was never pushed. It is not part of the branch name, so it is not
+  highlighted or drawn over when the name is selected (a long selected name
+  does cover it). The column is omitted when no branch has a status.
 - The cursor is on one cell: a branch label or a commit.
 
 ### Rebase in progress

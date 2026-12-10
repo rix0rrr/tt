@@ -233,7 +233,6 @@ fn stack_rows(
         };
         rows[at].label = Some(Label {
             name: name.clone(),
-            markers: "(merged)".into(),
             current: snap.branch.as_ref() == Some(name),
             pushed: true,
             merged: true,

@@ -236,7 +236,7 @@ fn merged_branch_whose_commits_are_still_here_is_shown_grayed() {
         [
             ("c".into(), "".into(), false),
             ("b".into(), "".into(), false),
-            ("a".into(), "(merged)".into(), true),
+            ("a".into(), "".into(), true),
             ("main".into(), "".into(), false)
         ]
     );

@@ -41,13 +41,13 @@ pub fn truncate_left(s: &str, w: usize) -> String {
     format!("…{tail}")
 }
 
+const MERGED: &str = " (merged)";
+
+/// The branch name as shown in full. Remote status is not part of it: that
+/// has its own column.
 fn label_text(row: &Row) -> Option<String> {
     let l = row.label.as_ref()?;
-    Some(if l.markers.is_empty() {
-        l.name.clone()
-    } else {
-        format!("{} {}", l.name, l.markers)
-    })
+    Some(if l.merged { format!("{}{MERGED}", l.name) } else { l.name.clone() })
 }
 
 pub fn branch_width(view: &View) -> usize {
@@ -58,6 +58,16 @@ pub fn branch_width(view: &View) -> usize {
         .max()
         .unwrap_or(0)
         .min(MAX_BRANCH)
+}
+
+/// Width of the remote status column (`↑2`, `⇅`, `✗`); 0 when no branch has one.
+fn status_width(view: &View) -> usize {
+    view.rows
+        .iter()
+        .filter_map(|r| r.label.as_ref())
+        .map(|l| width(&l.markers))
+        .max()
+        .unwrap_or(0)
 }
 
 fn commit_cell(row: &Row) -> Vec<(String, Style)> {
@@ -110,6 +120,10 @@ pub fn scroll_for(rows: usize, cursor: usize, height: usize) -> usize {
 /// `links`: the terminal understands hyperlinks, so pull requests get a `[PR]` tag.
 pub fn render(view: &View, cursor: Option<Cursor>, links: bool, area: Rect, buf: &mut Buffer) {
     let bw = branch_width(view);
+    // Columns: branch name, remote status (if any branch has one), commit.
+    let sw = status_width(view);
+    let status_x = area.x + 1 + bw as u16 + 1;
+    let commit_x = status_x + if sw > 0 { sw as u16 + 1 } else { 0 };
     let top = scroll_for(view.rows.len(), cursor.map_or(0, |c| c.row), area.height as usize);
     let right = area.x + area.width;
     for (i, row) in view.rows.iter().enumerate().skip(top).take(area.height as usize) {
@@ -119,12 +133,16 @@ pub fn render(view: &View, cursor: Option<Cursor>, links: bool, area: Rect, buf:
         if row.kind == Kind::RestackLine {
             // The words start where the commit column does.
             let rule = "─".repeat(area.width as usize);
-            let line = format!("{}(needs restack){rule}", "─".repeat(bw + 2));
+            let line = format!("{}(needs restack){rule}", "─".repeat((commit_x - area.x) as usize));
             buf.set_stringn(area.x, y, line, area.width as usize, Style::new().fg(LINE_GRAY));
             continue;
         }
 
-        let mut x = area.x + 1 + bw as u16 + 1;
+        if let Some(l) = row.label.as_ref().filter(|l| !l.markers.is_empty()) {
+            let style = if l.gone { Style::new().fg(Color::Red) } else { dim() };
+            buf.set_stringn(status_x, y, &l.markers, (right.saturating_sub(status_x)) as usize, style);
+        }
+        let mut x = commit_x;
         // Keep room for the tag, so a long title cannot push it off screen.
         let url = row.label.as_ref().and_then(|l| l.url.as_ref()).filter(|_| links);
         let right = right.saturating_sub(if url.is_some() { PR_TAG.len() as u16 + 1 } else { 0 });
@@ -161,21 +179,14 @@ pub fn render(view: &View, cursor: Option<Cursor>, links: bool, area: Rect, buf:
         }
         if let Some(full) = label_text(row) {
             let selected = here.is_some_and(|c| c.on_branch);
-            // The selected branch is drawn in full, on top of the commit column.
+            // The selected branch is drawn in full, on top of the columns to its right.
             let (text, style) = match selected {
                 true => (full, label_style(row).patch(select)),
                 false => {
                     let l = row.label.as_ref().unwrap();
-                    let room = bw.saturating_sub(if l.markers.is_empty() { 0 } else { width(&l.markers) + 1 });
-                    let name = truncate_left(&l.name, room);
-                    (
-                        if l.markers.is_empty() {
-                            name
-                        } else {
-                            format!("{name} {}", l.markers)
-                        },
-                        label_style(row),
-                    )
+                    let suffix = if l.merged { MERGED } else { "" };
+                    let name = truncate_left(&l.name, bw.saturating_sub(width(suffix)));
+                    (format!("{name}{suffix}"), label_style(row))
                 }
             };
             let (end, _) = buf.set_stringn(area.x + 1, y, &text, area.width.saturating_sub(1) as usize, style);
@@ -228,15 +239,15 @@ mod tests {
     #[test]
     fn long_names_are_cut_on_the_left_and_columns_line_up() {
         let lines = draw(None);
-        assert_eq!(lines[0], " …e/long-login-3 ↑2 aaaaaaa Top commit");
-        assert_eq!(lines[1], "                    bbbbbbb Middle commit");
-        assert_eq!(lines[2], " short              ccccccc Bottom commit");
+        assert_eq!(lines[0], " …ture/long-login-3 ↑2 aaaaaaa Top commit");
+        assert_eq!(lines[1], "                       bbbbbbb Middle commit");
+        assert_eq!(lines[2], " short                 ccccccc Bottom commit");
     }
 
     #[test]
     fn selected_branch_shows_in_full_over_the_commit_without_shifting_rows() {
         let lines = draw(Some(Cursor { row: 0, on_branch: true }));
-        assert_eq!(lines[0], " huijbers/feature/long-login-3 ↑2 mmit");
+        assert_eq!(lines[0], " huijbers/feature/long-login-3 Top commit");
         assert_eq!(lines[1..], draw(None)[1..]);
     }
 
@@ -286,6 +297,27 @@ mod tests {
         }
         // And while the tag stays, nothing is redrawn.
         assert!(with_tag.diff(&with_tag.clone()).is_empty());
+    }
+
+    #[test]
+    fn remote_status_has_its_own_column_and_is_not_selected_with_the_name() {
+        let mut v = view();
+        v.rows[0].label.as_mut().unwrap().name = "top".into();
+        let area = Rect::new(0, 0, 40, 3);
+        let mut buf = Buffer::empty(area);
+        render(&v, Some(Cursor { row: 0, on_branch: true }), false, area, &mut buf);
+        let line: String = (0..40).map(|x| buf[(x, 0)].symbol()).collect();
+        assert_eq!(line.trim_end(), " top   ↑2 aaaaaaa Top commit");
+        let reversed = |x: u16| buf[(x, 0)].modifier.contains(Modifier::REVERSED);
+        assert!(reversed(1) && reversed(3), "the name is highlighted");
+        assert!(!reversed(7) && !reversed(8), "the status is not");
+
+        // Without any status in the stack there is no such column.
+        v.rows[0].label.as_mut().unwrap().markers.clear();
+        let mut buf = Buffer::empty(area);
+        render(&v, None, false, area, &mut buf);
+        let line: String = (0..40).map(|x| buf[(x, 0)].symbol()).collect();
+        assert_eq!(line.trim_end(), " top   aaaaaaa Top commit");
     }
 
     #[test]
