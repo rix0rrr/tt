@@ -13,7 +13,7 @@ notices and redraws.
 |---|---|
 | `tt` | Print the current stack (same rendering as the timeline) and exit. |
 | `tt e` / `tt edit` | Full TUI: explore and modify the stack. |
-| `tt m` / `tt move` | Timeline with a branch-only cursor; Enter checks out that branch (restacking up to it if it is stale, §7) and exits. |
+| `tt m` / `tt move` | Timeline starting on the branch column; Enter on a branch checks it out (restacking up to it if it is stale, §7) and exits. Navigation and the commit explorer work as in `tt e` (`l`, then Enter on a commit); keys that change the stack are off. |
 
 "Current stack" is the stack containing the checked-out branch. One stack is
 shown at a time. Stacks are strictly linear.
@@ -183,7 +183,8 @@ Top of the stack is at the top of the screen, trunk at the bottom.
   commit, wherever that is in the stack, and only when non-empty.
 - The branch column has a fixed maximum width; long names are truncated with
   an ellipsis **on the left**. The selected branch is drawn in full,
-  overlapping the commit column, without shifting any layout.
+  overlapping the commit column, without shifting any layout, followed by
+  one blank cell to set it apart from the commit text it covers.
 - A gray **`(needs restack)`** rule is drawn under the lowest stale branch,
   with the words starting at the commit column.
   Restacking replays that branch and everything above it, so the whole part

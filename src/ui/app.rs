@@ -73,6 +73,8 @@ const HELP: &[&str] = &[
     "r        reload          q Esc   quit / close",
     "",
     "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage",
+    "tt m:     Enter on a branch checks it out and exits; on a commit (l) it",
+    "          opens the explorer. Keys that change the stack are off.",
     "Markers:  ↑ ↓ ahead/behind  ⇅ diverged  ✗ upstream gone",
     "Branches above the `needs restack` line are stale. Checking one out (c)",
     "restacks up to it first.",
@@ -619,17 +621,18 @@ impl App {
             return self.prompt_key(c, screen);
         }
         self.msg.clear();
-        if self.mode == Mode::Move {
+        // `tt m` is for switching: Enter on a branch checks it out and exits.
+        // Looking around works as in `tt e`; nothing else does.
+        if self.mode == Mode::Move && self.explorer.is_none() {
             match c {
-                'j' | 'k' => self.step(c == 'j'),
-                'q' | '\x1b' => self.quit = true,
-                '\n' => self.try_or_msg(|app| {
+                '\n' if self.cursor.on_branch => self.try_or_msg(|app| {
                     let name = app.row().and_then(|r| r.label.as_ref()).context("no branch selected")?.name.clone();
                     app.checkout(name.clone(), screen)?;
                     // Stay only if nothing happened, so the reason can be read.
                     app.quit = app.view.head_branch.as_ref() == Some(&name) || app.view.rebase.is_some();
                     Ok(())
                 }),
+                'j' | 'k' | 'g' | 'G' | 'h' | 'l' | '\n' | 'r' | '?' | 'q' | '\x1b' => self.try_or_msg(|app| app.timeline_key(c, screen)),
                 _ => {}
             }
             return;
@@ -698,7 +701,7 @@ impl App {
             }
         }
         let hints = match (self.mode, &self.explorer) {
-            (Mode::Move, _) => "j/k select   Enter check out   q quit",
+            (Mode::Move, None) => "j/k select   Enter check out branch   l then Enter: explore a commit   ? help   q quit",
             (_, Some(ex)) if ex.can_stage() => "Tab focus   j/k move   s stage/unstage   n/N hunk   q close   ? help",
             (_, Some(_)) => "Tab focus   j/k move   n/N hunk   q close   ? help",
             _ => "j/k move   h/l branch/commit   Enter open   J/K move   R restack   S submit   u undo   ? help   q quit",

@@ -152,7 +152,11 @@ pub fn render(view: &View, cursor: Option<Cursor>, area: Rect, buf: &mut Buffer)
                     )
                 }
             };
-            buf.set_stringn(area.x + 1, y, &text, area.width.saturating_sub(1) as usize, style);
+            let (end, _) = buf.set_stringn(area.x + 1, y, &text, area.width.saturating_sub(1) as usize, style);
+            // A blank cell keeps a full-length label apart from the commit text it covers.
+            if selected && end < right {
+                buf.set_string(end, y, " ", Style::new());
+            }
         }
     }
 }
@@ -178,7 +182,7 @@ mod tests {
         };
         View {
             rows: vec![
-                row("huijbers/feature/very-long-login-3", "↑2", "aaaaaaa1", "Top commit"),
+                row("huijbers/feature/long-login-3", "↑2", "aaaaaaa1", "Top commit"),
                 row("", "", "bbbbbbb2", "Middle commit"),
                 row("short", "", "ccccccc3", "Bottom commit"),
             ],
@@ -198,7 +202,7 @@ mod tests {
     #[test]
     fn long_names_are_cut_on_the_left_and_columns_line_up() {
         let lines = draw(None);
-        assert_eq!(lines[0], " …y-long-login-3 ↑2 aaaaaaa Top commit");
+        assert_eq!(lines[0], " …e/long-login-3 ↑2 aaaaaaa Top commit");
         assert_eq!(lines[1], "                    bbbbbbb Middle commit");
         assert_eq!(lines[2], " short              ccccccc Bottom commit");
     }
@@ -206,7 +210,7 @@ mod tests {
     #[test]
     fn selected_branch_shows_in_full_over_the_commit_without_shifting_rows() {
         let lines = draw(Some(Cursor { row: 0, on_branch: true }));
-        assert_eq!(lines[0], " huijbers/feature/very-long-login-3 ↑2");
+        assert_eq!(lines[0], " huijbers/feature/long-login-3 ↑2 mmit");
         assert_eq!(lines[1..], draw(None)[1..]);
     }
 

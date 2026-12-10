@@ -141,3 +141,26 @@ fn moving_to_a_stale_branch_restacks_up_to_it() {
     assert_eq!(r.g(&["status", "--porcelain"]), " M b.txt\nM  root.txt", "staged stays staged");
     assert_eq!(r.g(&["stash", "list"]), "");
 }
+
+#[test]
+fn move_mode_can_explore_a_commit_before_switching() {
+    let r = stack3("a");
+    let mut app = app(&r, Mode::Move);
+    // Rows: c, b, a, main; the cursor starts on `a`'s label. Look at commit `b`.
+    keys(&mut app, "lk\n");
+    let s = screen(&mut app);
+    assert!(
+        s.iter().any(|l| l.contains("A b.txt")) && s.iter().any(|l| l.contains("+b")),
+        "{s:#?}"
+    );
+    keys(&mut app, "q");
+    assert!(app.explorer.is_none() && !app.quit, "q closes the explorer first");
+
+    // Keys that change the stack do nothing here.
+    keys(&mut app, "dy");
+    assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
+
+    keys(&mut app, "h\n");
+    assert!(app.quit);
+    assert_eq!(r.git.current_branch().unwrap(), "b");
+}
