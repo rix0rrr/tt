@@ -187,6 +187,35 @@ Not tried: the interactive `submit` (without `--auto`) in this situation.
 The source skips its editor when no branch lacks a PR, which is the case
 after step 2.
 
+### Which branches get a new PR
+
+Before showing the plan, tt asks GitHub, in one GraphQL request, for the
+newest **open or merged** PR of every branch in the stack. A branch gets a
+new PR only if it has neither. Looking at open PRs alone is wrong twice over:
+
+- A branch whose PR was merged has no open PR, so tt would offer to create a
+  second one. gh's catalog only learns about a merge when a gh command next
+  syncs, so tt cannot rely on the catalog's `merged` flag here. [seen in use]
+- `gh pr list` returns at most the first N open PRs of the repository; in a
+  busy repository the stack's own PRs can be missing from that list.
+
+If no branch needs a PR, the step is not in the plan at all.
+
+### Naming the repository
+
+`gh pr …` and `gh api repos/{owner}/{repo}/…` make gh work out the repository
+from the git remotes. With several remotes and no `gh repo set-default`, gh
+refuses when it is not attached to a terminal: "No default remote repository
+has been set". [seen in use] `gh stack` itself does not have this problem;
+it records the repository in the catalog (`"repository":
+"github.com:owner/name"`).
+
+tt therefore always names the repository: it takes it from the catalog, else
+from the url of the remote in `git config gh-stack.remote`, else `origin`;
+and passes it as `-R host/owner/name` to `gh pr create`, as `--hostname` plus
+literal `repos/owner/name/…` paths to `gh api`, and as variables to `gh api
+graphql`.
+
 ## 6. Not covered
 
 Not tested: merging (and the server-side rebase that follows), merge queues,

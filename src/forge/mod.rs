@@ -12,8 +12,8 @@ pub mod github;
 pub enum Step {
     /// A command, as argv.
     Run(Vec<String>),
-    /// Create a pull request for each (branch, base branch) that has none yet,
-    /// after the user has edited its title and description.
+    /// Create a pull request for each (branch, base branch), after the user
+    /// has edited its title and description.
     CreateRequests(Vec<(String, String)>),
 }
 
@@ -21,7 +21,10 @@ impl std::fmt::Display for Step {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Step::Run(argv) => write!(f, "{}", argv.join(" ")),
-            Step::CreateRequests(_) => write!(f, "(open your editor for each new pull request, then create it)"),
+            Step::CreateRequests(pairs) => {
+                let names: Vec<&str> = pairs.iter().map(|(branch, _)| branch.as_str()).collect();
+                write!(f, "(open your editor, then create a pull request) for: {}", names.join(", "))
+            }
         }
     }
 }

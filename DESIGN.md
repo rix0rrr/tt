@@ -172,6 +172,10 @@ by running `gh stack` commands.
      so it needs confirmation.
   Each sequence ends with the same three steps: `gh stack push`, create
   the missing pull requests, `gh stack submit`.
+- **Which branches get a new pull request** is decided when the plan is
+  made, so the confirmation lists them by name: those with no open and no
+  merged pull request on GitHub (one request for the whole stack). The
+  repository is always named explicitly to `gh`. See `docs/gh-stack.md` §5.
 - **New pull requests get their text from the commits**, because `gh stack
   submit` would fill them with the repository's template and drop the commit
   messages (`docs/gh-stack.md` §5). For each branch without an open PR, tt

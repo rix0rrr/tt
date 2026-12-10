@@ -17,6 +17,9 @@ pub struct GitHub;
 #[serde(rename_all = "camelCase")]
 struct Catalog {
     schema_version: u32,
+    /// `host:owner/name`, as gh resolved it.
+    #[serde(default)]
+    repository: String,
     #[serde(default)]
     stacks: Vec<GhStack>,
 }
@@ -57,13 +60,50 @@ impl GhStack {
     }
 }
 
-/// An open pull request.
+/// A pull request that is open or was merged.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Pr {
     pub number: u64,
+    /// `OPEN` or `MERGED`.
+    pub state: String,
     pub head_ref_name: String,
     pub base_ref_name: String,
+}
+
+/// The repository on GitHub. Always passed to `gh` explicitly: with several
+/// remotes and no `gh repo set-default`, gh refuses to guess.
+#[derive(Debug, Clone, PartialEq)]
+struct Repo {
+    host: String,
+    /// `owner/name`
+    slug: String,
+}
+
+/// `git@github.com:o/r.git`, `https://github.com/o/r`, `ssh://git@host/o/r.git`,
+/// or gh-stack's `host:o/r`.
+fn parse_repo(url: &str) -> Option<Repo> {
+    let rest = url.trim().trim_end_matches(".git").trim_end_matches('/');
+    let rest = rest.split_once("://").map_or(rest, |(_, r)| r);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+    let (host, path) = rest.split_once([':', '/'])?;
+    let mut parts = path.rsplit('/');
+    let (name, owner) = (parts.next()?, parts.next()?);
+    (!host.is_empty() && !owner.is_empty() && !name.is_empty()).then(|| Repo {
+        host: host.to_string(),
+        slug: format!("{owner}/{name}"),
+    })
+}
+
+fn repo(git: &Git, catalog: Option<&Catalog>) -> Result<Repo> {
+    if let Some(r) = catalog.and_then(|c| parse_repo(&c.repository)) {
+        return Ok(r);
+    }
+    let remote = git.run(&["config", "gh-stack.remote"]).unwrap_or_else(|_| "origin".into());
+    let url = git
+        .run(&["remote", "get-url", &remote])
+        .with_context(|| format!("there is no remote named {remote}"))?;
+    parse_repo(&url).with_context(|| format!("cannot tell the GitHub repository from the remote url {url}"))
 }
 
 fn parse(text: &str) -> Result<Catalog> {
@@ -119,8 +159,8 @@ fn argv(args: &[&str]) -> Vec<String> {
 }
 
 /// Choose the command sequence that publishes `stack` (docs/gh-stack.md §4).
-/// `prs` is only consulted when the stack on GitHub has to be replaced.
-fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> Result<SubmitPlan> {
+/// `prs` are the open and merged pull requests of the stack's branches.
+fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr], repo: &Repo) -> Result<SubmitPlan> {
     let t = stack.names();
     let overlapping: Vec<&GhStack> = catalog
         .map(|c| {
@@ -138,13 +178,22 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> 
     // (`gh stack submit` would fill new PRs with the repository's template and
     // ignore the commit messages; it leaves existing PRs' text alone.)
     let publish = |before: Vec<Vec<String>>| -> Vec<Step> {
-        let pairs = t.iter().enumerate().map(|(i, b)| (b.clone(), stack.below(i).to_string())).collect();
+        // A branch needs a pull request if it has none that is open, and none
+        // that was merged: a merged branch is finished, even where gh's
+        // catalog has not heard of the merge yet.
+        let has_pr = |b: &String| prs.iter().any(|p| &p.head_ref_name == b);
+        let pairs: Vec<(String, String)> = t
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !has_pr(b))
+            .map(|(i, b)| (b.clone(), stack.below(i).to_string()))
+            .collect();
         let mut steps: Vec<Step> = before.into_iter().map(Step::Run).collect();
-        steps.extend([
-            Step::Run(argv(&["gh", "stack", "push"])),
-            Step::CreateRequests(pairs),
-            Step::Run(argv(&["gh", "stack", "submit"])),
-        ]);
+        steps.push(Step::Run(argv(&["gh", "stack", "push"])));
+        if !pairs.is_empty() {
+            steps.push(Step::CreateRequests(pairs));
+        }
+        steps.push(Step::Run(argv(&["gh", "stack", "submit"])));
         steps
     };
     let back = argv(&["git", "checkout", current]);
@@ -187,20 +236,23 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> 
     }
     // A push that makes a PR's base contain its head makes GitHub mark the PR
     // as merged. Park every PR with a changed base on trunk; submit sets the real one.
-    for pr in prs {
+    for pr in prs.iter().filter(|p| p.state == "OPEN") {
         if let Some(i) = stack.index_of(&pr.head_ref_name)
             && pr.base_ref_name != stack.below(i)
             && pr.base_ref_name != stack.trunk
         {
-            let path = format!("repos/{{owner}}/{{repo}}/pulls/{}", pr.number);
+            let path = format!("repos/{}/pulls/{}", repo.slug, pr.number);
+            let base = format!("base={}", stack.trunk);
             commands.push(argv(&[
                 "gh",
                 "api",
+                "--hostname",
+                &repo.host,
                 "-X",
                 "PATCH",
                 &path,
                 "-f",
-                &format!("base={}", stack.trunk),
+                &base,
                 "--silent",
             ]));
         }
@@ -237,12 +289,9 @@ impl Forge for GitHub {
     fn plan_submit(&self, git: &Git, stack: &Stack) -> Result<SubmitPlan> {
         let catalog = catalog(git)?;
         let current = git.current_branch().context("check out a branch of the stack first")?;
-        let first = plan(catalog.as_ref(), stack, &current, &[])?;
-        if !first.replaces_remote {
-            return Ok(first);
-        }
-        let prs = open_prs(git)?;
-        plan(catalog.as_ref(), stack, &current, &prs)
+        let repo = repo(git, catalog.as_ref())?;
+        let prs = pull_requests(git, &repo, &stack.names())?;
+        plan(catalog.as_ref(), stack, &current, &prs, &repo)
     }
 
     fn submit(&self, git: &Git, plan: &SubmitPlan) -> Result<()> {
@@ -253,7 +302,7 @@ impl Forge for GitHub {
                     true => Ok(()),
                     false => Err(anyhow::anyhow!("`{step}` failed")),
                 },
-                Step::CreateRequests(pairs) => create_prs(git, pairs),
+                Step::CreateRequests(pairs) => repo(git, catalog(git)?.as_ref()).and_then(|r| create_prs(git, &r, pairs)),
             };
             if let Err(e) = result {
                 let rest: Vec<String> = plan.steps[i + 1..].iter().map(|s| s.to_string()).collect();
@@ -264,25 +313,66 @@ impl Forge for GitHub {
     }
 }
 
-fn open_prs(git: &Git) -> Result<Vec<Pr>> {
+/// The GraphQL query for the newest open or merged pull request of each branch.
+fn pr_query(branches: &[String]) -> String {
+    let per_branch: Vec<String> = branches
+        .iter()
+        .enumerate()
+        // A JSON string literal is also a valid GraphQL one.
+        .map(|(i, b)| {
+            let name = serde_json::to_string(b).unwrap_or_default();
+            format!("b{i}: pullRequests(headRefName: {name}, states: [OPEN, MERGED], first: 5, orderBy: {{field: CREATED_AT, direction: DESC}}) {{ nodes {{ number state headRefName baseRefName }} }}")
+        })
+        .collect();
+    format!(
+        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {} }} }}",
+        per_branch.join(" ")
+    )
+}
+
+/// Per branch at most one pull request: the open one, else the latest merged one.
+fn parse_pr_response(json: &str) -> Result<Vec<Pr>> {
+    let v: serde_json::Value = serde_json::from_str(json).context("unexpected answer from GitHub")?;
+    let repo = v["data"]["repository"]
+        .as_object()
+        .context("GitHub did not return the repository")?;
+    let mut out = vec![];
+    for found in repo.values() {
+        let prs: Vec<Pr> = serde_json::from_value(found["nodes"].clone()).unwrap_or_default();
+        out.extend(prs.iter().find(|p| p.state == "OPEN").or(prs.first()).cloned());
+    }
+    Ok(out)
+}
+
+/// Open and merged pull requests of `branches`, in one request.
+fn pull_requests(git: &Git, repo: &Repo, branches: &[String]) -> Result<Vec<Pr>> {
+    if branches.is_empty() {
+        return Ok(vec![]);
+    }
+    let (owner, name) = repo.slug.split_once('/').context("bad repository name")?;
     let out = Command::new("gh")
         .args([
-            "pr",
-            "list",
-            "--state",
-            "open",
-            "--limit",
-            "200",
-            "--json",
-            "number,headRefName,baseRefName",
+            "api",
+            "graphql",
+            "--hostname",
+            &repo.host,
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-f",
         ])
+        .arg(format!("query={}", pr_query(branches)))
         .current_dir(&git.dir)
         .output()
         .context("could not run gh")?;
     if !out.status.success() {
-        bail!("gh pr list: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "asking GitHub for pull requests failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
-    Ok(serde_json::from_slice(&out.stdout)?)
+    parse_pr_response(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// Proposed pull request text from a branch's commits (subject, body), oldest
@@ -328,14 +418,13 @@ fn parse_pr_text(text: &str) -> Option<(String, String)> {
     (!title.trim().is_empty()).then(|| (title.trim().to_string(), body.trim_matches(newlines).to_string()))
 }
 
-/// For each branch without an open pull request: propose text from its
-/// commits, let the user edit it, create the pull request as a draft.
-fn create_prs(git: &Git, pairs: &[(String, String)]) -> Result<()> {
-    let open = open_prs(git)?;
+/// For each (branch, base): propose text from the branch's commits, let the
+/// user edit it, create the pull request as a draft.
+fn create_prs(git: &Git, repo: &Repo, pairs: &[(String, String)]) -> Result<()> {
     let dir = git.common_dir()?.join("tt");
     std::fs::create_dir_all(&dir)?;
     let (text_file, body_file) = (dir.join("PR_EDITMSG"), dir.join("PR_BODY"));
-    for (branch, base) in pairs.iter().filter(|(b, _)| !open.iter().any(|p| &p.head_ref_name == b)) {
+    for (branch, base) in pairs {
         let log = git.run(&[
             "log",
             "--reverse",
@@ -360,6 +449,8 @@ fn create_prs(git: &Git, pairs: &[(String, String)]) -> Result<()> {
             .args([
                 "pr",
                 "create",
+                "-R",
+                &format!("{}/{}", repo.host, repo.slug),
                 "--draft",
                 "--head",
                 branch,
@@ -406,6 +497,9 @@ mod tests {
                 .collect(),
         }
     }
+    fn repo() -> Repo {
+        parse_repo("github.com:o/r").unwrap()
+    }
     fn cmds(p: &SubmitPlan) -> Vec<String> {
         p.steps
             .iter()
@@ -447,7 +541,7 @@ mod tests {
 
     #[test]
     fn no_gh_stack_inits() {
-        let p = plan(None, &stack(&["a", "b"]), "a", &[]).unwrap();
+        let p = plan(None, &stack(&["a", "b"]), "a", &[], &repo()).unwrap();
         assert_eq!(
             cmds(&p),
             [
@@ -463,7 +557,7 @@ mod tests {
     #[test]
     fn same_branches_just_submit() {
         let c = parse(SUBMITTED).unwrap();
-        let p = plan(Some(&c), &stack(&["a", "b"]), "a", &[]).unwrap();
+        let p = plan(Some(&c), &stack(&["a", "b"]), "a", &[], &repo()).unwrap();
         assert_eq!(cmds(&p), ["gh stack push", "gh stack submit"]);
         let pairs = vec![("a".to_string(), "main".to_string()), ("b".to_string(), "a".to_string())];
         assert_eq!(p.steps[1], Step::CreateRequests(pairs), "between push and submit");
@@ -473,7 +567,7 @@ mod tests {
     #[test]
     fn append_uses_add() {
         let c = parse(SUBMITTED).unwrap();
-        let p = plan(Some(&c), &stack(&["a", "b", "c"]), "a", &[]).unwrap();
+        let p = plan(Some(&c), &stack(&["a", "b", "c"]), "a", &[], &repo()).unwrap();
         assert_eq!(
             cmds(&p),
             [
@@ -492,22 +586,24 @@ mod tests {
         let prs = [
             Pr {
                 number: 1,
+                state: "OPEN".into(),
                 head_ref_name: "a".into(),
                 base_ref_name: "main".into(),
             },
             Pr {
                 number: 2,
+                state: "OPEN".into(),
                 head_ref_name: "b".into(),
                 base_ref_name: "a".into(),
             },
         ];
-        let p = plan(Some(&c), &stack(&["b", "a"]), "a", &prs).unwrap();
+        let p = plan(Some(&c), &stack(&["b", "a"]), "a", &prs, &repo()).unwrap();
         assert!(p.replaces_remote);
         assert_eq!(
             cmds(&p),
             [
                 "gh stack unstack 4",
-                "gh api -X PATCH repos/{owner}/{repo}/pulls/2 -f base=main --silent",
+                "gh api --hostname github.com -X PATCH repos/o/r/pulls/2 -f base=main --silent",
                 "gh stack init --base main b a",
                 "git checkout a",
                 "gh stack push",
@@ -519,12 +615,82 @@ mod tests {
     #[test]
     fn structural_change_to_unsubmitted_stack_unstacks_locally() {
         let c = parse(LOCAL_ONLY).unwrap();
-        let p = plan(Some(&c), &stack(&["a", "x", "b"]), "x", &[]).unwrap();
+        let p = plan(Some(&c), &stack(&["a", "x", "b"]), "x", &[], &repo()).unwrap();
         assert!(!p.replaces_remote);
         assert_eq!(
             cmds(&p)[..3],
             ["git checkout a", "gh stack unstack", "gh stack init --base main a x b"]
         );
+    }
+
+    #[test]
+    fn only_branches_without_an_open_or_merged_pull_request_get_one() {
+        let c = parse(SUBMITTED).unwrap();
+        let pr = |n, state: &str, head: &str| Pr {
+            number: n,
+            state: state.into(),
+            head_ref_name: head.into(),
+            base_ref_name: "main".into(),
+        };
+        // `a` was merged on GitHub (gh's catalog does not know yet), `b` is open, `c` is new.
+        let p = plan(
+            Some(&c),
+            &stack(&["a", "b", "c"]),
+            "b",
+            &[pr(1, "MERGED", "a"), pr(2, "OPEN", "b")],
+            &repo(),
+        )
+        .unwrap();
+        let creates: Vec<&Step> = p.steps.iter().filter(|s| matches!(s, Step::CreateRequests(_))).collect();
+        assert_eq!(creates, [&Step::CreateRequests(vec![("c".into(), "b".into())])]);
+        assert!(creates[0].to_string().contains("for: c"));
+
+        // Nothing to create: the step is not there at all.
+        let p = plan(
+            Some(&c),
+            &stack(&["a", "b"]),
+            "b",
+            &[pr(1, "MERGED", "a"), pr(2, "OPEN", "b")],
+            &repo(),
+        )
+        .unwrap();
+        assert_eq!(cmds(&p), ["gh stack push", "gh stack submit"]);
+        assert_eq!(p.steps.len(), 2);
+    }
+
+    #[test]
+    fn repository_is_read_from_gh_or_the_remote_url() {
+        let r = |host: &str, slug: &str| {
+            Some(Repo {
+                host: host.into(),
+                slug: slug.into(),
+            })
+        };
+        assert_eq!(parse_repo("github.com:aws/aws-cdk"), r("github.com", "aws/aws-cdk"));
+        assert_eq!(parse_repo("git@github.com:aws/aws-cdk.git\n"), r("github.com", "aws/aws-cdk"));
+        assert_eq!(parse_repo("https://github.com/aws/aws-cdk"), r("github.com", "aws/aws-cdk"));
+        assert_eq!(
+            parse_repo("ssh://git@ghe.example.com/team/tool.git"),
+            r("ghe.example.com", "team/tool")
+        );
+        assert_eq!(parse_repo(""), None);
+        assert_eq!(parse_repo("/local/path"), None);
+    }
+
+    #[test]
+    fn pull_request_lookup_prefers_open_and_knows_merged() {
+        let q = pr_query(&["feat/a".to_string(), "we\"ird".to_string()]);
+        assert!(
+            q.contains(r#"b0: pullRequests(headRefName: "feat/a", states: [OPEN, MERGED]"#) && q.contains(r#"headRefName: "we\"ird""#),
+            "{q}"
+        );
+        let answer = r#"{"data":{"repository":{
+            "b0":{"nodes":[{"number":9,"state":"MERGED","baseRefName":"main","headRefName":"a"},{"number":3,"state":"OPEN","baseRefName":"main","headRefName":"a"}]},
+            "b1":{"nodes":[{"number":4,"state":"MERGED","baseRefName":"main","headRefName":"b"}]},
+            "b2":{"nodes":[]}}}}"#;
+        let prs = parse_pr_response(answer).unwrap();
+        let found: Vec<(u64, &str)> = prs.iter().map(|p| (p.number, p.state.as_str())).collect();
+        assert_eq!(found, [(3, "OPEN"), (4, "MERGED")]);
     }
 
     #[test]
