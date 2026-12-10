@@ -203,3 +203,26 @@ fn exploring_a_branch_label_shows_everything_the_branch_adds() {
     assert!(screen(&mut mv).iter().any(|l| l.contains("Branch b: 3 commits")));
     assert!(!mv.quit);
 }
+
+#[test]
+fn m_in_edit_mode_moves_to_a_branch_and_returns_to_editing() {
+    let r = stack3("a");
+    let mut app = app(&r, Mode::Edit);
+    keys(&mut app, "m");
+    assert!(screen(&mut app).iter().any(|l| l.starts_with("MOVE")));
+    // Editing keys are off while picking.
+    keys(&mut app, "dy");
+    assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
+
+    keys(&mut app, "k\n");
+    assert_eq!(r.git.current_branch().unwrap(), "b");
+    assert!(!app.quit, "stays in tt e");
+    assert!(!screen(&mut app).iter().any(|l| l.starts_with("MOVE")));
+
+    // Esc cancels without switching or quitting.
+    keys(&mut app, "mk\x1b");
+    assert_eq!(r.git.current_branch().unwrap(), "b");
+    assert!(!app.quit);
+    keys(&mut app, "q");
+    assert!(app.quit);
+}

@@ -75,6 +75,7 @@ const HELP: &[&str] = &[
     "b        add branch at commit    a  add existing branch to stack",
     "n        rename branch   D       delete unpushed or gone branch",
     "c        check out branch (restacking up to it if needed)   f  fetch",
+    "m        move: pick a branch like `tt m`, Enter checks it out, Esc cancels",
     "S        submit to forge I       drop unpublished structure changes",
     "r        reload          q Esc   quit / close",
     "",
@@ -93,6 +94,8 @@ pub struct App {
     git: Git,
     forge: Box<dyn Forge>,
     mode: Mode,
+    /// In move mode because `m` was pressed in `tt e`: go back there afterwards.
+    moving_from_edit: bool,
     pub view: View,
     pub cursor: Cursor,
     pub explorer: Option<Explorer>,
@@ -111,6 +114,7 @@ impl App {
             git,
             forge,
             mode,
+            moving_from_edit: false,
             view: View::default(),
             cursor: Cursor {
                 row: 0,
@@ -248,6 +252,11 @@ impl App {
         self.git.run(&["checkout", "--quiet", &name])?;
         self.reload();
         Ok(())
+    }
+
+    fn leave_move_mode(&mut self) {
+        self.mode = Mode::Edit;
+        self.moving_from_edit = false;
     }
 
     fn open_explorer(&mut self) {
@@ -587,6 +596,22 @@ impl App {
                     then: Then::Rename(l.name),
                 });
             }
+            'm' if self.mode == Mode::Edit => {
+                // As `tt m`, without leaving: pick a branch, Enter checks it out.
+                self.mode = Mode::Move;
+                self.moving_from_edit = true;
+                let labels = self.label_rows();
+                let own = labels
+                    .iter()
+                    .rev()
+                    .find(|&&i| i <= self.cursor.row)
+                    .or(labels.first())
+                    .context("no branches")?;
+                self.cursor = Cursor {
+                    row: *own,
+                    on_branch: true,
+                };
+            }
             'a' => self.pick_existing()?,
             'f' => self.fetch(screen)?,
             'S' => self.prepare_submit()?,
@@ -663,9 +688,15 @@ impl App {
                     let name = app.row().and_then(|r| r.label.as_ref()).context("no branch selected")?.name.clone();
                     app.checkout(name.clone(), screen)?;
                     // Stay only if nothing happened, so the reason can be read.
-                    app.quit = app.view.head_branch.as_ref() == Some(&name) || app.view.rebase.is_some();
+                    let moved = app.view.head_branch.as_ref() == Some(&name) || app.view.rebase.is_some();
+                    match (moved, app.moving_from_edit) {
+                        (true, true) => app.leave_move_mode(),
+                        (true, false) => app.quit = true,
+                        (false, _) => {}
+                    }
                     Ok(())
                 }),
+                'q' | '\x1b' if self.moving_from_edit => self.leave_move_mode(),
                 'j' | 'k' | 'g' | 'G' | 'h' | 'l' | '\n' | ' ' | 'r' | '?' | 'q' | '\x1b' => {
                     self.try_or_msg(|app| app.timeline_key(c, screen))
                 }
@@ -707,6 +738,7 @@ impl App {
             Some(ex) => ex.render(body, buf),
         }
         let hints = match (self.mode, &self.explorer) {
+            (Mode::Move, None) if self.moving_from_edit => "MOVE   j/k select   Enter check out branch   Space explore   Esc back",
             (Mode::Move, None) => "j/k select   Enter check out branch   Space explore   l commits   ? help   q quit",
             (_, Some(ex)) if ex.can_stage() => "Tab focus   j/k move   s stage/unstage   n/N hunk   q close   ? help",
             (_, Some(_)) => "Tab focus   j/k move   n/N hunk   q close   ? help",

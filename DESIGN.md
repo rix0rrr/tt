@@ -428,6 +428,7 @@ again (best effort) and `op.json` is deleted.
 | `a` | Add existing branch to stack | — |
 | `n` | Rename unpushed branch | — |
 | `c` | Check out selected branch, restacking up to it if needed | — |
+| `m` | Move mode: pick a branch as in `tt m`; Enter checks it out and returns to editing, Esc cancels | — |
 | `f` | Fetch | — |
 | `S` | Submit | — |
 | `I` | Discard unpublished structure changes | — |
