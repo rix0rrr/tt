@@ -6,6 +6,7 @@ use crate::ops::{LBranch, Layout};
 use crate::rebase::{self, Item, RebaseState};
 use crate::state::{self, Managed, Stack};
 use anyhow::Result;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Commit {
@@ -40,6 +41,8 @@ pub struct Label {
     pub current: bool,
     /// Exists on a remote: its name is locked.
     pub pushed: bool,
+    /// Web address of the branch's pull request, if the forge knows one.
+    pub url: Option<String>,
     pub gone: bool,
 }
 
@@ -158,7 +161,15 @@ fn insert_worktree_rows(snap: &Snapshot, rows: &mut Vec<Row>, at: usize) {
 }
 
 /// `notes` is None while rebasing: the working copy then belongs to the rebase rows.
-fn stack_rows(git: &Git, snap: &Snapshot, graph: &Graph, stack: &Stack, layout: &Layout, notes: Option<&mut Vec<String>>) -> Vec<Row> {
+fn stack_rows(
+    git: &Git,
+    snap: &Snapshot,
+    graph: &Graph,
+    stack: &Stack,
+    layout: &Layout,
+    urls: &HashMap<String, String>,
+    notes: Option<&mut Vec<String>>,
+) -> Vec<Row> {
     let mut rows = vec![];
     for (i, b) in layout.branches.iter().enumerate().rev() {
         let remote = snap.remote_tip(&b.name);
@@ -173,6 +184,7 @@ fn stack_rows(git: &Git, snap: &Snapshot, graph: &Graph, stack: &Stack, layout: 
             current: snap.branch.as_deref() == Some(&b.name),
             pushed: remote.is_some(),
             gone,
+            url: urls.get(&b.name).cloned(),
         };
         let mut kinds: Vec<Kind> = graph
             .range(&b.base, &b.tip)
@@ -312,6 +324,7 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
     };
     view.notes.extend(settled.map(|m| format!("Last operation: {m}.")));
     view.rebase = rebase::load(git);
+    let urls = forge.request_urls(git);
 
     // One `git log` covers the stack's branches, their remote counterparts and HEAD.
     let found = state::find_stack(git, forge, &snap)?;
@@ -345,7 +358,7 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
         let below = view
             .stack
             .as_ref()
-            .map(|s| stack_rows(git, &snap, &graph, s, &layout(s, &snap, &graph), None))
+            .map(|s| stack_rows(git, &snap, &graph, s, &layout(s, &snap, &graph), &urls, None))
             .unwrap_or_default();
         view.rows = rebase_rows(git, &snap, &graph, rb, below);
         return Ok(view);
@@ -356,7 +369,7 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
         return Ok(view);
     };
     let layout = layout(stack, &snap, &graph);
-    view.rows = stack_rows(git, &snap, &graph, stack, &layout, Some(&mut view.notes));
+    view.rows = stack_rows(git, &snap, &graph, stack, &layout, &urls, Some(&mut view.notes));
     let has_merge = layout
         .branches
         .iter()

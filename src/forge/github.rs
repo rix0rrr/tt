@@ -8,6 +8,7 @@ use crate::git::{Git, read};
 use crate::state::{Branch, Stack};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::process::Command;
 
 pub struct GitHub;
@@ -42,6 +43,8 @@ struct GhBranch {
 struct GhPr {
     #[serde(default)]
     merged: bool,
+    #[serde(default)]
+    url: String,
 }
 
 impl GhStack {
@@ -97,6 +100,18 @@ fn import(catalog: &Catalog, branch: &str) -> Option<Stack> {
             })
             .collect(),
     })
+}
+
+fn request_urls(catalog: &Catalog) -> HashMap<String, String> {
+    let branches = catalog.stacks.iter().flat_map(|s| &s.branches);
+    branches
+        .filter_map(|b| {
+            Some((
+                b.branch.clone(),
+                b.pull_request.as_ref().filter(|p| !p.merged && !p.url.is_empty())?.url.clone(),
+            ))
+        })
+        .collect()
 }
 
 fn argv(args: &[&str]) -> Vec<String> {
@@ -201,6 +216,10 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr]) -> 
 impl Forge for GitHub {
     fn import(&self, git: &Git, branch: &str) -> Result<Option<Stack>> {
         Ok(catalog(git)?.and_then(|c| import(&c, branch)))
+    }
+
+    fn request_urls(&self, git: &Git) -> HashMap<String, String> {
+        catalog(git).ok().flatten().map(|c| request_urls(&c)).unwrap_or_default()
     }
 
     fn plan_submit(&self, git: &Git, stack: &Stack) -> Result<SubmitPlan> {
@@ -378,6 +397,16 @@ mod tests {
     fn import_from_trunk_when_it_carries_one_stack() {
         assert_eq!(import(&parse(SUBMITTED).unwrap(), "main").unwrap().names(), ["a", "b"]);
         assert!(import(&parse(SUBMITTED).unwrap(), "other").is_none());
+    }
+
+    #[test]
+    fn request_urls_cover_open_pull_requests_only() {
+        let urls = request_urls(&parse(SUBMITTED).unwrap());
+        assert_eq!(
+            urls,
+            HashMap::from([("a".to_string(), "u".to_string())]),
+            "b has no url, m is merged"
+        );
     }
 
     #[test]

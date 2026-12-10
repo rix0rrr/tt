@@ -2,7 +2,7 @@
 
 use super::timeline;
 use crate::model::View;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 
@@ -21,17 +21,27 @@ fn sgr(fg: Color, m: Modifier) -> String {
     format!("\x1b[0;{bold}{color}m")
 }
 
-/// The timeline as text lines, with ANSI colors if `color`.
-pub fn render(view: &View, width: u16, color: bool) -> Vec<String> {
+/// The timeline as text lines, with ANSI colors if `color` and pull request
+/// hyperlinks if `links`.
+pub fn render(view: &View, width: u16, color: bool, links: bool) -> Vec<String> {
     let mut out = view.notes.clone();
     let area = Rect::new(0, 0, width, view.rows.len() as u16);
     let mut buf = Buffer::empty(area);
-    timeline::render(view, None, area, &mut buf);
+    timeline::render(view, None, links, area, &mut buf);
     for y in 0..area.height {
         let mut line = String::new();
         let mut last = String::new();
+        let mut skip = 0;
         for x in 0..width {
+            // A hyperlink cell stands for several columns.
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
             let cell = &buf[(x, y)];
+            if let CellDiffOption::ForcedWidth(n) = cell.diff_option {
+                skip = n.get() - 1;
+            }
             let code = sgr(cell.fg, cell.modifier);
             if color && code != last {
                 line += &code;

@@ -1,12 +1,14 @@
 //! The timeline: one row per commit, branch labels in a narrow left column.
 
 use crate::model::{Kind, Phase, Row, View};
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
+use std::num::NonZeroU16;
 
 /// Branch names are cut to this width (with an ellipsis on the left).
 pub const MAX_BRANCH: usize = 18;
+const PR_TAG: &str = "[PR]";
 
 /// Secondary text. An explicit mid gray: the terminal's "dim" attribute is
 /// often barely distinguishable from normal text.
@@ -104,7 +106,8 @@ pub fn scroll_for(rows: usize, cursor: usize, height: usize) -> usize {
     cursor.saturating_sub(height / 2).min(rows.saturating_sub(height))
 }
 
-pub fn render(view: &View, cursor: Option<Cursor>, area: Rect, buf: &mut Buffer) {
+/// `links`: the terminal understands hyperlinks, so pull requests get a `[PR]` tag.
+pub fn render(view: &View, cursor: Option<Cursor>, links: bool, area: Rect, buf: &mut Buffer) {
     let bw = branch_width(view);
     let top = scroll_for(view.rows.len(), cursor.map_or(0, |c| c.row), area.height as usize);
     let right = area.x + area.width;
@@ -121,6 +124,9 @@ pub fn render(view: &View, cursor: Option<Cursor>, area: Rect, buf: &mut Buffer)
         }
 
         let mut x = area.x + 1 + bw as u16 + 1;
+        // Keep room for the tag, so a long title cannot push it off screen.
+        let url = row.label.as_ref().and_then(|l| l.url.as_ref()).filter(|_| links);
+        let right = right.saturating_sub(if url.is_some() { PR_TAG.len() as u16 + 1 } else { 0 });
         for (text, style) in commit_cell(row) {
             if x >= right {
                 break;
@@ -132,6 +138,17 @@ pub fn render(view: &View, cursor: Option<Cursor>, area: Rect, buf: &mut Buffer)
             };
             let (nx, _) = buf.set_stringn(x, y, &text, (right - x) as usize, style);
             x = nx;
+        }
+        let right = area.x + area.width;
+        if let (Some(url), true) = (url, x + 1 + PR_TAG.len() as u16 <= right) {
+            // The whole link, escape codes included, goes into one cell that
+            // counts as four columns; ratatui has no other way to emit it.
+            let link = format!("\x1b]8;;{url}\x1b\\{PR_TAG}\x1b]8;;\x1b\\");
+            let width = NonZeroU16::new(PR_TAG.len() as u16).unwrap();
+            buf[(x + 1, y)]
+                .set_symbol(&link)
+                .set_style(Style::new().fg(Color::Blue))
+                .set_diff_option(CellDiffOption::ForcedWidth(width));
         }
         if let Some(full) = label_text(row) {
             let selected = here.is_some_and(|c| c.on_branch);
@@ -193,7 +210,7 @@ mod tests {
     fn draw(cursor: Option<Cursor>) -> Vec<String> {
         let area = Rect::new(0, 0, 60, 3);
         let mut buf = Buffer::empty(area);
-        render(&view(), cursor, area, &mut buf);
+        render(&view(), cursor, false, area, &mut buf);
         (0..3)
             .map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string())
             .collect()
@@ -212,6 +229,32 @@ mod tests {
         let lines = draw(Some(Cursor { row: 0, on_branch: true }));
         assert_eq!(lines[0], " huijbers/feature/long-login-3 ↑2 mmit");
         assert_eq!(lines[1..], draw(None)[1..]);
+    }
+
+    #[test]
+    fn pull_request_tag_is_a_hyperlink_after_the_title_only_when_links_work() {
+        let mut v = view();
+        v.rows[2].label.as_mut().unwrap().url = Some("https://example.com/pull/7".into());
+        let area = Rect::new(0, 0, 60, 3);
+        let draw = |links: bool| {
+            let mut buf = Buffer::empty(area);
+            render(&v, None, links, area, &mut buf);
+            (0..60).map(|x| buf[(x, 2)].symbol().to_string()).collect::<String>()
+        };
+        assert!(!draw(false).contains("[PR]"));
+        let line = draw(true);
+        assert!(
+            line.contains("Bottom commit \x1b]8;;https://example.com/pull/7\x1b\\[PR]\x1b]8;;\x1b\\"),
+            "{line:?}"
+        );
+
+        // A title too long for the row is cut to keep the tag.
+        if let Kind::Commit(c) = &mut v.rows[2].kind {
+            c.subject = "x".repeat(100);
+        }
+        let mut buf = Buffer::empty(area);
+        render(&v, None, true, area, &mut buf);
+        assert!(buf[(56, 2)].symbol().contains("[PR]"), "tag sits in the last four columns");
     }
 
     #[test]

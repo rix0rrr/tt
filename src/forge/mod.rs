@@ -4,6 +4,7 @@
 use crate::git::Git;
 use crate::state::Stack;
 use anyhow::Result;
+use std::collections::HashMap;
 
 pub mod github;
 
@@ -38,6 +39,10 @@ pub struct SubmitPlan {
 pub trait Forge {
     /// The forge's stack containing `branch`, if any. Read-only.
     fn import(&self, git: &Git, branch: &str) -> Result<Option<Stack>>;
+    /// Web address of the open pull request of each branch that has one.
+    fn request_urls(&self, _git: &Git) -> HashMap<String, String> {
+        HashMap::new()
+    }
     /// Commands that publish `stack`, for display and confirmation.
     fn plan_submit(&self, git: &Git, stack: &Stack) -> Result<SubmitPlan>;
     /// Run the plan with the terminal handed over to the forge tool.

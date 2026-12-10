@@ -18,7 +18,8 @@ fn main() {
         "" => model::load(&git, forge::detect().as_ref()).map(|view| {
             let tty = std::io::stdout().is_terminal();
             let width = ratatui::crossterm::terminal::size().map_or(100, |(w, _)| w);
-            for line in ui::print::render(&view, if tty { width } else { 200 }, tty) {
+            let links = ui::hyperlinks_supported(|k| std::env::var(k).ok(), tty);
+            for line in ui::print::render(&view, if tty { width } else { 200 }, tty, links) {
                 println!("{line}");
             }
         }),

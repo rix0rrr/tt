@@ -14,6 +14,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Clear, Paragraph, Widget};
+use std::io::IsTerminal;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +80,7 @@ const HELP: &[&str] = &[
     "tt m:     Enter on a branch checks it out and exits. Space explores.",
     "          Keys that change the stack are off.",
     "Markers:  ↑ ↓ ahead/behind  ⇅ diverged  ✗ upstream gone",
+    "[PR] after a title links to the pull request (in terminals with hyperlinks).",
     "Branches above the `needs restack` line are stale. Checking one out (c)",
     "restacks up to it first.",
 ];
@@ -94,6 +96,8 @@ pub struct App {
     prompt: Option<Prompt>,
     fingerprint: String,
     pub quit: bool,
+    /// The terminal renders hyperlinks.
+    pub links: bool,
 }
 
 impl App {
@@ -112,6 +116,7 @@ impl App {
             prompt: None,
             fingerprint: String::new(),
             quit: false,
+            links: false,
         };
         app.reload();
         app.cursor.row = app
@@ -698,7 +703,7 @@ impl App {
         };
         let dim = super::timeline::dim();
         match &mut self.explorer {
-            None => timeline::render(&self.view, Some(self.cursor), body, buf),
+            None => timeline::render(&self.view, Some(self.cursor), self.links, body, buf),
             Some(ex) => ex.render(body, buf),
         }
         let hints = match (self.mode, &self.explorer) {
@@ -774,6 +779,7 @@ impl Screen for Terminal {
 
 pub fn run(git: Git, forge: Box<dyn Forge>, mode: Mode) -> Result<()> {
     let mut app = App::new(git, forge, mode);
+    app.links = super::hyperlinks_supported(|k| std::env::var(k).ok(), std::io::stdout().is_terminal());
     let mut term = Terminal(ratatui::init());
     let result = (|| -> Result<()> {
         while !app.quit {

@@ -142,6 +142,8 @@ Everything forge-specific sits behind one trait in `src/forge/`:
 trait Forge {
     /// The forge's stack containing `branch`, if any. Read-only.
     fn import(&self, git: &Git, branch: &str) -> Result<Option<Stack>>;
+    /// Web address of the open pull request of each branch that has one.
+    fn request_urls(&self, git: &Git) -> HashMap<String, String>;
     /// Commands that publish `stack`, for display and confirmation.
     fn plan_submit(&self, git: &Git, stack: &Stack) -> Result<SubmitPlan>;
     /// Run the plan with the terminal handed over to the forge tool.
@@ -234,6 +236,16 @@ Top of the stack is at the top of the screen, trunk at the bottom.
   commit ids cyan.
   Secondary text (trunk, file counts, applied commits, hints) is an explicit
   mid gray rather than the terminal's "dim", which is often too close to white.
+- **`[PR]` tag.** If the forge knows an open pull request for a branch
+  (`Forge::request_urls`; for GitHub, the url in `.git/gh-stack`), a `[PR]`
+  tag follows the title of the branch's latest commit and is a terminal
+  hyperlink (OSC 8) to it. The title is cut if needed to keep the tag on
+  screen. The tag is shown only when the terminal supports hyperlinks. A
+  terminal cannot be asked, so `ui::hyperlinks_supported` goes by what
+  terminals announce in the environment (iTerm2, WezTerm, kitty, Ghostty,
+  Alacritty, foot, VS Code, Windows Terminal, Konsole, VTE-based ones, and
+  a few more); not inside tmux or screen, not when output is not a
+  terminal. `FORCE_HYPERLINK=1` or `=0` overrides the guess.
 - Markers next to a branch: `↑n ↓n` ahead/behind upstream, `⇅` diverged
   (needs force push), `✗` upstream gone, none for unpushed.
 - The cursor is on one cell: a branch label or a commit.
