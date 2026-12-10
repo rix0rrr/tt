@@ -78,6 +78,11 @@ All four must be clean before a commit.
   manual, use a scratch repository, and clean up after themselves. `forge/github.rs` is tested against
   fixture files.
 
+## Screenshots
+
+The README images are generated, not captured: after a visible UI change run
+`cargo test --test screenshots -- --ignored` and commit the new SVGs.
+
 ## Style
 
 - Timeline orientation: top of stack at the top, trunk at the bottom. In

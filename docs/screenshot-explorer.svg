@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="898" height="420" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">
+<rect width="100%" height="100%" rx="8" fill="#1e1e1e"/>
+<text x="20.4" y="25.5" fill="#767676" textLength="260.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1f41408  Sam Rivera, 2026-12-10</text>
+<text x="20.4" y="43.5" fill="#d4d4d4" textLength="210.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve" font-weight="bold">Retry idempotent requests</text>
+<text x="12.0" y="79.5" fill="#d4d4d4" textLength="562.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> A GET, PUT or DELETE that fails with a connection error is safe to</text>
+<text x="12.0" y="97.5" fill="#d4d4d4" textLength="411.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> send again. POST is not, so it is never retried.</text>
+<text x="12.0" y="115.5" fill="#767676" textLength="873.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">──────────────────────────────────┬─────────────────────────────────────────────────────────────────────</text>
+<text x="12.0" y="133.5" fill="#767676" textLength="50.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  src/</text>
+<text x="297.6" y="133.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="314.4" y="133.5" fill="#4ec9d4" textLength="302.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">@@ -5,7 +5,11 @@ pub struct Client {</text>
+<text x="12.0" y="151.5" fill="#d4d4d4" textLength="109.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve" font-weight="bold">M   client.rs</text>
+<text x="297.6" y="151.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="12.0" y="169.5" fill="#d4d4d4" textLength="100.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">A   retry.rs</text>
+<text x="297.6" y="169.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="314.4" y="169.5" fill="#767676" textLength="117.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> impl Client {</text>
+<text x="297.6" y="187.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="314.4" y="187.5" fill="#767676" textLength="470.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">     pub fn get(&amp;self, path: &amp;str) -&gt; Result&lt;Response&gt; {</text>
+<text x="297.6" y="205.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<rect x="314.4" y="192.0" width="201.6" height="18" fill="#480000"/>
+<text x="314.4" y="205.5" fill="#d4d4d4" textLength="193.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">-        let attempts =</text>
+<rect x="516.0" y="192.0" width="8.4" height="18" fill="#960000"/>
+<text x="516.0" y="205.5" fill="#d4d4d4" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1</text>
+<rect x="524.4" y="192.0" width="361.2" height="18" fill="#480000"/>
+<text x="524.4" y="205.5" fill="#d4d4d4" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">;</text>
+<text x="297.6" y="223.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<rect x="314.4" y="210.0" width="201.6" height="18" fill="#002800"/>
+<text x="314.4" y="223.5" fill="#d4d4d4" textLength="193.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">+        let attempts =</text>
+<rect x="516.0" y="210.0" width="193.2" height="18" fill="#008000"/>
+<text x="516.0" y="223.5" fill="#d4d4d4" textLength="193.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">self.retry.max_attempts</text>
+<rect x="709.2" y="210.0" width="176.4" height="18" fill="#002800"/>
+<text x="709.2" y="223.5" fill="#d4d4d4" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">;</text>
+<text x="297.6" y="241.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="314.4" y="241.5" fill="#767676" textLength="394.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">         self.send(Method::Get, path, attempts)</text>
+<text x="297.6" y="259.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="306.0" y="259.5" fill="#d7ba3d" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">▌</text>
+<text x="314.4" y="259.5" fill="#767676" textLength="50.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">     }</text>
+<text x="297.6" y="277.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<rect x="314.4" y="264.0" width="571.2" height="18" fill="#002800"/>
+<text x="314.4" y="277.5" fill="#d4d4d4" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">+</text>
+<text x="297.6" y="295.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<rect x="314.4" y="282.0" width="571.2" height="18" fill="#002800"/>
+<text x="314.4" y="295.5" fill="#d4d4d4" textLength="394.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">+    fn is_idempotent(method: Method) -&gt; bool {</text>
+<text x="297.6" y="313.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<rect x="314.4" y="300.0" width="571.2" height="18" fill="#002800"/>
+<text x="314.4" y="313.5" fill="#d4d4d4" textLength="571.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">+        matches!(method, Method::Get | Method::Put | Method::Delete</text>
+<text x="297.6" y="331.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<rect x="314.4" y="318.0" width="571.2" height="18" fill="#002800"/>
+<text x="314.4" y="331.5" fill="#d4d4d4" textLength="50.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">+    }</text>
+<text x="297.6" y="349.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="314.4" y="349.5" fill="#767676" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> }</text>
+<text x="297.6" y="367.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="297.6" y="385.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="12.0" y="403.5" fill="#767676" textLength="420.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Tab focus   j/k move   n/N hunk   q close   ? help</text>
+</svg>

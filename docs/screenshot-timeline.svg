@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="898" height="258" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">
+<rect width="100%" height="100%" rx="8" fill="#1e1e1e"/>
+<text x="20.4" y="25.5" fill="#d7ba3d" textLength="134.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">sam/api-client-4</text>
+<text x="188.4" y="25.5" fill="#4ec9d4" textLength="58.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">238a2e5</text>
+<text x="255.6" y="25.5" fill="#d4d4d4" textLength="168.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Expose cache metrics</text>
+<text x="20.4" y="43.5" fill="#d7ba3d" textLength="134.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">sam/api-client-3</text>
+<text x="163.2" y="43.5" fill="#767676" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">⇅</text>
+<text x="188.4" y="43.5" fill="#4ec9d4" textLength="58.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">b7bbae1</text>
+<text x="255.6" y="43.5" fill="#d4d4d4" textLength="218.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Invalidate cache on writes</text>
+<text x="482.4" y="43.5" fill="#5c9cf5" textLength="33.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[PR]</text>
+<text x="188.4" y="61.5" fill="#4ec9d4" textLength="58.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">5ef5781</text>
+<text x="255.6" y="61.5" fill="#d4d4d4" textLength="159.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Cache GET responses</text>
+<text x="20.4" y="79.5" fill="#d7ba3d" textLength="134.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">sam/api-client-2</text>
+<text x="188.4" y="79.5" fill="#4ec9d4" textLength="58.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">80e1b86</text>
+<text x="255.6" y="79.5" fill="#d4d4d4" textLength="159.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Add typed responses</text>
+<text x="423.6" y="79.5" fill="#5c9cf5" textLength="33.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[PR]</text>
+<text x="12.0" y="97.5" fill="#444444" textLength="873.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">─────────────────────(needs restack)────────────────────────────────────────────────────────────────────</text>
+<text x="188.4" y="115.5" fill="#e06c75" textLength="117.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">○ working copy</text>
+<text x="306.0" y="115.5" fill="#767676" textLength="75.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  2 files</text>
+<text x="188.4" y="133.5" fill="#7ec16e" textLength="67.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">● staged</text>
+<text x="255.6" y="133.5" fill="#767676" textLength="67.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  1 file</text>
+<text x="20.4" y="151.5" fill="#ffe873" textLength="134.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve" font-weight="bold">sam/api-client-1</text>
+<text x="163.2" y="151.5" fill="#767676" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">↑1</text>
+<text x="188.4" y="151.5" fill="#4ec9d4" textLength="58.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">3057e53</text>
+<text x="255.6" y="151.5" fill="#d4d4d4" textLength="168.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Fix timeout handling</text>
+<text x="432.0" y="151.5" fill="#5c9cf5" textLength="33.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[PR]</text>
+<rect x="188.4" y="156.0" width="67.2" height="18" fill="#4ec9d4"/>
+<text x="188.4" y="169.5" fill="#1e1e1e" textLength="58.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1f41408</text>
+<rect x="255.6" y="156.0" width="210.0" height="18" fill="#d4d4d4"/>
+<text x="255.6" y="169.5" fill="#1e1e1e" textLength="210.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Retry idempotent requests</text>
+<text x="188.4" y="187.5" fill="#4ec9d4" textLength="58.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">659d395</text>
+<text x="255.6" y="187.5" fill="#d4d4d4" textLength="193.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Add HTTP client wrapper</text>
+<text x="20.4" y="205.5" fill="#767676" textLength="33.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">main</text>
+<text x="188.4" y="205.5" fill="#767676" textLength="184.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">39fb9eb Initial commit</text>
+<text x="12.0" y="241.5" fill="#767676" textLength="856.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">j/k move   h/l branch/commit   Enter open   J/K move   R restack   S submit   u undo   ? help   q quit</text>
+</svg>
