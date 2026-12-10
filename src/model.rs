@@ -29,6 +29,7 @@ pub enum Kind {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Phase {
+    /// Already applied (in a rebase), or merged on the forge: shown gray, not operable.
     Done,
     Stopped,
     Todo,
@@ -43,6 +44,9 @@ pub struct Label {
     pub pushed: bool,
     /// Web address of the branch's pull request, if the forge knows one.
     pub url: Option<String>,
+    /// Merged on the forge and no longer in the stack, but its commits are
+    /// still here because local trunk does not contain the merge yet.
+    pub merged: bool,
     pub gone: bool,
 }
 
@@ -85,6 +89,12 @@ pub struct View {
     pub readonly: Option<String>,
     /// Who holds the stack's branch list.
     pub managed: Managed,
+}
+
+/// What the forge knows about branches, beyond the stack itself.
+struct ForgeInfo {
+    urls: HashMap<String, String>,
+    merged: Vec<String>,
 }
 
 fn short(sha: &str) -> String {
@@ -167,7 +177,7 @@ fn stack_rows(
     graph: &Graph,
     stack: &Stack,
     layout: &Layout,
-    urls: &HashMap<String, String>,
+    forge: &ForgeInfo,
     notes: Option<&mut Vec<String>>,
 ) -> Vec<Row> {
     let mut rows = vec![];
@@ -184,7 +194,8 @@ fn stack_rows(
             current: snap.branch.as_deref() == Some(&b.name),
             pushed: remote.is_some(),
             gone,
-            url: urls.get(&b.name).cloned(),
+            url: forge.urls.get(&b.name).cloned(),
+            merged: false,
         };
         let mut kinds: Vec<Kind> = graph
             .range(&b.base, &b.tip)
@@ -206,6 +217,32 @@ fn stack_rows(
                 branch: Some(i),
                 phase: None,
             });
+        }
+    }
+    // A branch merged on the forge leaves the stack. If local trunk has not
+    // caught up, its commits are still in the branch above; label them, so it
+    // is clear what they are. They are grayed and cannot be operated on.
+    for name in &forge.merged {
+        let Some(at) = snap
+            .tip(name)
+            .and_then(|tip| rows.iter().position(|r| r.label.is_none() && r.sha() == Some(tip)))
+        else {
+            continue;
+        };
+        rows[at].label = Some(Label {
+            name: name.clone(),
+            markers: "(merged)".into(),
+            current: snap.branch.as_ref() == Some(name),
+            pushed: true,
+            merged: true,
+            ..Default::default()
+        });
+        let owner = rows[at].branch;
+        for r in rows[at..]
+            .iter_mut()
+            .take_while(|r| r.branch == owner && r.label.as_ref().is_none_or(|l| l.merged))
+        {
+            r.phase = Some(Phase::Done);
         }
     }
     let on_trunk = snap.branch.as_deref() == Some(&stack.trunk);
@@ -324,7 +361,10 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
     };
     view.notes.extend(settled.map(|m| format!("Last operation: {m}.")));
     view.rebase = rebase::load(git);
-    let urls = forge.request_urls(git);
+    let info = ForgeInfo {
+        urls: forge.request_urls(git),
+        merged: forge.merged_branches(git),
+    };
 
     // One `git log` covers the stack's branches, their remote counterparts and HEAD.
     let found = state::find_stack(git, forge, &snap)?;
@@ -358,7 +398,7 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
         let below = view
             .stack
             .as_ref()
-            .map(|s| stack_rows(git, &snap, &graph, s, &layout(s, &snap, &graph), &urls, None))
+            .map(|s| stack_rows(git, &snap, &graph, s, &layout(s, &snap, &graph), &info, None))
             .unwrap_or_default();
         view.rows = rebase_rows(git, &snap, &graph, rb, below);
         return Ok(view);
@@ -369,7 +409,7 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
         return Ok(view);
     };
     let layout = layout(stack, &snap, &graph);
-    view.rows = stack_rows(git, &snap, &graph, stack, &layout, &urls, Some(&mut view.notes));
+    view.rows = stack_rows(git, &snap, &graph, stack, &layout, &info, Some(&mut view.notes));
     let has_merge = layout
         .branches
         .iter()

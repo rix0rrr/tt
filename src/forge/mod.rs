@@ -43,6 +43,10 @@ pub trait Forge {
     fn request_urls(&self, _git: &Git) -> HashMap<String, String> {
         HashMap::new()
     }
+    /// Branches whose pull request the forge has merged.
+    fn merged_branches(&self, _git: &Git) -> Vec<String> {
+        Vec::new()
+    }
     /// Commands that publish `stack`, for display and confirmation.
     fn plan_submit(&self, git: &Git, stack: &Stack) -> Result<SubmitPlan>;
     /// Run the plan with the terminal handed over to the forge tool.

@@ -246,6 +246,13 @@ Top of the stack is at the top of the screen, trunk at the bottom.
   Alacritty, foot, VS Code, Windows Terminal, Konsole, VTE-based ones, and
   a few more); not inside tmux or screen, not when output is not a
   terminal. `FORCE_HYPERLINK=1` or `=0` overrides the guess.
+- **Merged branches.** A branch the forge has merged is not part of the
+  stack. But if local trunk was fetched before the merge, its commits are
+  still in the branch above it. As long as the local branch exists and its
+  tip is among the stack's commits, the label is shown in gray with
+  `(merged)`, and its commits are gray too. This is display only: the label
+  cannot be selected as a branch and the commits cannot be operated on. It
+  disappears once trunk has the merge and the stack is restacked.
 - Markers next to a branch: `↑n ↓n` ahead/behind upstream, `⇅` diverged
   (needs force push), `✗` upstream gone, none for unpushed.
 - The cursor is on one cell: a branch label or a commit.

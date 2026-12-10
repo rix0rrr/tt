@@ -96,6 +96,7 @@ fn label_style(row: &Row) -> Style {
     let l = row.label.as_ref().unwrap();
     match (&row.kind, l.current) {
         (Kind::Trunk(_), false) => dim(),
+        (_, false) if l.merged => dim(),
         (_, true) => Style::new().fg(Color::LightYellow).add_modifier(Modifier::BOLD),
         _ => Style::new().fg(Color::Yellow),
     }

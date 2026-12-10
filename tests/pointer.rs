@@ -19,7 +19,10 @@ fn gh_stack(r: &Repo, branches: &[(&str, bool)]) {
                 ""
             };
             let entry = format!(r#"{{"branch": "{name}", "base": "{below}"{pr}}}"#);
-            below = r.g(&["rev-parse", name]);
+            // Like gh after a rebase: the next branch sits on the last unmerged one.
+            if !merged {
+                below = r.g(&["rev-parse", name]);
+            }
             entry
         })
         .collect();
@@ -212,4 +215,36 @@ fn the_tui_asks_whose_stack_wins() {
     app.key('y', &mut NoScreen);
     assert_eq!(app.view.managed, Managed::Forge);
     assert_eq!(names(&app.view), ["b", "c"]);
+}
+
+#[test]
+fn merged_branch_whose_commits_are_still_here_is_shown_grayed() {
+    use tt::model::{Kind, Phase};
+    let r = stack3("c");
+    // `a` was merged on GitHub, but local main was fetched just before.
+    gh_stack(&r, &[("a", true), ("b", false), ("c", false)]);
+    let v = view(&r);
+    assert_eq!(names(&v), ["b", "c"]);
+    let labels: Vec<(String, String, bool)> = v
+        .rows
+        .iter()
+        .filter_map(|r| r.label.as_ref())
+        .map(|l| (l.name.clone(), l.markers.clone(), l.merged))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("c".into(), "".into(), false),
+            ("b".into(), "".into(), false),
+            ("a".into(), "(merged)".into(), true),
+            ("main".into(), "".into(), false)
+        ]
+    );
+    let a_row = v.rows.iter().find(|r| r.label.as_ref().is_some_and(|l| l.merged)).unwrap();
+    assert!(matches!(&a_row.kind, Kind::Commit(c) if c.subject == "a"));
+    assert_eq!(a_row.phase, Some(Phase::Done), "grayed, not operable");
+
+    // Once the branch is gone locally (or its commits left the stack), nothing is shown.
+    r.g(&["branch", "-D", "a"]);
+    assert!(view(&r).rows.iter().all(|r| r.label.as_ref().is_none_or(|l| !l.merged)));
 }

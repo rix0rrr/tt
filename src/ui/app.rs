@@ -80,6 +80,8 @@ const HELP: &[&str] = &[
     "tt m:     Enter on a branch checks it out and exits. Space explores.",
     "          Keys that change the stack are off.",
     "Markers:  ↑ ↓ ahead/behind  ⇅ diverged  ✗ upstream gone",
+    "A gray label with (merged): merged on the forge, but your local trunk",
+    "does not have the merge yet. Fetch (f) and restack (R).",
     "[PR] after a title links to the pull request (in terminals with hyperlinks).",
     "Branches above the `needs restack` line are stale. Checking one out (c)",
     "restacks up to it first.",
@@ -196,7 +198,7 @@ impl App {
                 label: Some(l),
                 branch: Some(_),
                 ..
-            }) if self.cursor.on_branch => Ok(l.clone()),
+            }) if self.cursor.on_branch && !l.merged => Ok(l.clone()),
             _ => bail!("select a branch first (h)"),
         }
     }
@@ -206,7 +208,8 @@ impl App {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.label.is_some())
+            // Merged branches are shown for orientation only.
+            .filter(|(_, r)| r.label.as_ref().is_some_and(|l| !l.merged))
             .map(|(i, _)| i)
             .collect()
     }
@@ -258,7 +261,8 @@ impl App {
 
     fn open_explorer(&mut self) {
         // On a branch label: everything the branch adds. Otherwise the one row.
-        let branch = self.row().filter(|_| self.cursor.on_branch).and_then(|r| r.branch);
+        let is_branch = |r: &&Row| self.cursor.on_branch && r.label.as_ref().is_some_and(|l| !l.merged);
+        let branch = self.row().filter(is_branch).and_then(|r| r.branch);
         let source = match (
             branch.and_then(|i| self.view.layout.as_ref()?.branches.get(i)),
             self.row().map(|r| &r.kind),

@@ -222,6 +222,18 @@ impl Forge for GitHub {
         catalog(git).ok().flatten().map(|c| request_urls(&c)).unwrap_or_default()
     }
 
+    fn merged_branches(&self, git: &Git) -> Vec<String> {
+        let merged = |b: &&GhBranch| b.pull_request.as_ref().is_some_and(|p| p.merged);
+        let catalog = catalog(git).ok().flatten();
+        catalog
+            .iter()
+            .flat_map(|c| &c.stacks)
+            .flat_map(|s| &s.branches)
+            .filter(merged)
+            .map(|b| b.branch.clone())
+            .collect()
+    }
+
     fn plan_submit(&self, git: &Git, stack: &Stack) -> Result<SubmitPlan> {
         let catalog = catalog(git)?;
         let current = git.current_branch().context("check out a branch of the stack first")?;
