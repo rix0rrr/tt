@@ -1,17 +1,24 @@
 //! The only place that spawns git.
 
 use anyhow::{Context, Result, bail};
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Debug)]
 pub struct Git {
     pub dir: PathBuf,
+    /// (git dir, common dir), looked up once: every git call costs tens of milliseconds.
+    dirs: OnceCell<(PathBuf, PathBuf)>,
 }
 
 impl Git {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Git { dir: dir.into() }
+        Git {
+            dir: dir.into(),
+            dirs: OnceCell::new(),
+        }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
@@ -81,19 +88,31 @@ impl Git {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    fn path(&self, flag: &str) -> Result<PathBuf> {
-        let p = PathBuf::from(self.run(&["rev-parse", flag])?);
-        Ok(if p.is_absolute() { p } else { self.dir.join(p) })
+    fn dirs(&self) -> Result<&(PathBuf, PathBuf)> {
+        if self.dirs.get().is_none() {
+            let out = self.run(&["rev-parse", "--git-dir", "--git-common-dir"])?;
+            let abs = |p: &str| {
+                if Path::new(p).is_absolute() {
+                    PathBuf::from(p)
+                } else {
+                    self.dir.join(p)
+                }
+            };
+            let mut lines = out.lines();
+            let pair = (abs(lines.next().unwrap_or(".git")), abs(lines.next().unwrap_or(".git")));
+            let _ = self.dirs.set(pair);
+        }
+        Ok(self.dirs.get().unwrap())
     }
 
     /// Shared across worktrees: where tt state and the forge files live.
     pub fn common_dir(&self) -> Result<PathBuf> {
-        self.path("--git-common-dir")
+        Ok(self.dirs()?.1.clone())
     }
 
     /// Per worktree: where rebase state lives.
     pub fn git_dir(&self) -> Result<PathBuf> {
-        self.path("--git-dir")
+        Ok(self.dirs()?.0.clone())
     }
 
     pub fn rev(&self, r: &str) -> Option<String> {
@@ -139,4 +158,179 @@ fn first_line<'a>(a: &'a str, b: &'a str) -> &'a str {
 
 pub fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
+}
+
+/// HEAD, working tree status and all branch refs, read with two git calls.
+#[derive(Debug, Default)]
+pub struct Snapshot {
+    /// HEAD's sha; empty in a repository without commits.
+    pub head: String,
+    /// Checked-out branch; None when detached.
+    pub branch: Option<String>,
+    /// Files with unstaged changes, including untracked ones.
+    pub unstaged: usize,
+    pub staged: usize,
+    /// Full ref name to (sha, subject of its commit).
+    pub refs: HashMap<String, (String, String)>,
+    /// Local branch to the full name of its configured upstream.
+    pub upstream: HashMap<String, String>,
+}
+
+impl Snapshot {
+    pub fn load(git: &Git) -> Result<Snapshot> {
+        let mut s = Snapshot::default();
+        for l in git.run(&["status", "--porcelain=v2", "--branch"])?.lines() {
+            let b = l.as_bytes();
+            if let Some(oid) = l.strip_prefix("# branch.oid ") {
+                s.head = if oid == "(initial)" { String::new() } else { oid.to_string() };
+            } else if let Some(name) = l.strip_prefix("# branch.head ") {
+                s.branch = (name != "(detached)").then(|| name.to_string());
+            } else if l.starts_with('?') {
+                s.unstaged += 1;
+            } else if matches!(b.first(), Some(b'1' | b'2' | b'u')) && b.len() > 3 {
+                // `1 XY ...`: X is the index, Y the working tree, `.` unchanged.
+                s.staged += (b[2] != b'.') as usize;
+                s.unstaged += (b[3] != b'.') as usize;
+            }
+        }
+        let format = "--format=%(refname)%09%(objectname)%09%(upstream)%09%(contents:subject)";
+        for l in git.run(&["for-each-ref", format, "refs/heads", "refs/remotes"])?.lines() {
+            let mut f = l.splitn(4, '\t');
+            let (name, sha, upstream, subject) = (
+                f.next().unwrap_or(""),
+                f.next().unwrap_or(""),
+                f.next().unwrap_or(""),
+                f.next().unwrap_or(""),
+            );
+            s.refs.insert(name.to_string(), (sha.to_string(), subject.to_string()));
+            if let (Some(branch), true) = (name.strip_prefix("refs/heads/"), upstream.starts_with("refs/remotes/")) {
+                s.upstream.insert(branch.to_string(), upstream.to_string());
+            }
+        }
+        Ok(s)
+    }
+
+    pub fn tip(&self, branch: &str) -> Option<&str> {
+        self.refs.get(&format!("refs/heads/{branch}")).map(|(sha, _)| sha.as_str())
+    }
+
+    /// The remote counterpart of a branch: its upstream, else `origin/<branch>`
+    /// (`gh stack` pushes without configuring an upstream). None if never pushed;
+    /// Some(None) if the upstream was deleted.
+    pub fn remote_tip(&self, branch: &str) -> Option<Option<&str>> {
+        let tip = |r: &String| self.refs.get(r).map(|(sha, _)| sha.as_str());
+        match self.upstream.get(branch) {
+            Some(up) => Some(tip(up)),
+            None => tip(&format!("refs/remotes/origin/{branch}")).map(Some),
+        }
+    }
+}
+
+/// The commits between trunk and a set of tips, read with one `git log`.
+/// Ancestry questions inside it are answered without calling git.
+#[derive(Debug, Default)]
+pub struct Graph {
+    parents: HashMap<String, Vec<String>>,
+    subjects: HashMap<String, String>,
+    /// Commits in trunk's history that the tips sit on. Not walked through.
+    boundary: HashSet<String>,
+    trunk_tip: String,
+}
+
+impl Graph {
+    pub fn load(git: &Git, tips: &[&str], trunk_tip: &str) -> Graph {
+        let mut g = Graph {
+            trunk_tip: trunk_tip.to_string(),
+            ..Default::default()
+        };
+        let mut args = vec!["log", "--format=%m%x09%H%x09%P%x09%s", "--boundary"];
+        args.extend(tips.iter().filter(|t| !t.is_empty()));
+        if args.len() == 3 {
+            return g;
+        }
+        if !trunk_tip.is_empty() {
+            args.extend(["--not", trunk_tip]);
+        }
+        for l in git.run(&args).unwrap_or_default().lines() {
+            let mut f = l.splitn(4, '\t');
+            let (mark, sha, parents, subject) = (
+                f.next().unwrap_or(""),
+                f.next().unwrap_or(""),
+                f.next().unwrap_or(""),
+                f.next().unwrap_or(""),
+            );
+            if mark == "-" {
+                g.boundary.insert(sha.to_string());
+            }
+            g.parents
+                .insert(sha.to_string(), parents.split_whitespace().map(String::from).collect());
+            g.subjects.insert(sha.to_string(), subject.to_string());
+        }
+        g
+    }
+
+    pub fn subject(&self, sha: &str) -> Option<&str> {
+        self.subjects.get(sha).map(String::as_str)
+    }
+
+    /// Everything reachable from `from` above trunk, boundary commits included.
+    fn reach(&self, from: &str) -> HashSet<&str> {
+        let mut seen = HashSet::new();
+        let mut todo = vec![from];
+        while let Some(c) = todo.pop() {
+            let Some((key, parents)) = self.parents.get_key_value(c) else {
+                continue;
+            };
+            if seen.insert(key.as_str()) && !self.boundary.contains(c) {
+                todo.extend(parents.iter().map(String::as_str));
+            }
+        }
+        seen
+    }
+
+    /// None when the graph cannot tell (the answer lies in trunk's history).
+    pub fn is_ancestor(&self, a: &str, b: &str) -> Option<bool> {
+        if a == b {
+            return Some(true);
+        }
+        if !self.parents.contains_key(b) {
+            return None;
+        }
+        if self.reach(b).contains(a) {
+            return Some(true);
+        }
+        // Not reached. That is conclusive for a commit above trunk, and for
+        // trunk's tip (if reachable, it is always a boundary commit).
+        let above_trunk = self.parents.contains_key(a) && !self.boundary.contains(a);
+        (above_trunk || a == self.trunk_tip).then_some(false)
+    }
+
+    /// Commits of `base..tip`, newest first, with their parent counts.
+    // shortcut: follows first parents only, so side branches of merge commits are
+    // not listed; fix when stacks with merges stop being read-only.
+    pub fn range(&self, base: &str, tip: &str) -> Vec<(&str, &str, usize)> {
+        let below = self.reach(base);
+        let mut out = vec![];
+        let mut at = tip;
+        while let Some((key, parents)) = self.parents.get_key_value(at) {
+            if at == base || below.contains(at) || self.boundary.contains(at) {
+                break;
+            }
+            out.push((key.as_str(), self.subject(at).unwrap_or(""), parents.len()));
+            match parents.first() {
+                Some(p) => at = p,
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// How many commits `a` has that `b` lacks.
+    pub fn ahead(&self, a: &str, b: &str) -> usize {
+        let theirs = self.reach(b);
+        self.reach(a)
+            .iter()
+            .filter(|c| !theirs.contains(*c) && !self.boundary.contains(**c))
+            .count()
+    }
 }

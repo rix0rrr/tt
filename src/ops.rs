@@ -487,7 +487,16 @@ pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
         return Ok(Outcome::Done);
     };
     let todo = git.common_dir()?.join("tt").join("todo");
-    std::fs::write(&todo, &rb.todo)?;
+    // Add subjects, so the queue reads well in `git status` and in tt's rebase view.
+    let mut annotated = String::new();
+    for l in rb.todo.lines() {
+        let subject = match l.split_once(' ') {
+            Some((cmd, sha)) if cmd != "update-ref" => git.run(&["log", "-1", "--format=%s", sha]).unwrap_or_default(),
+            _ => String::new(),
+        };
+        annotated += &format!("{l} {subject}\n").replace(" \n", "\n");
+    }
+    std::fs::write(&todo, annotated)?;
     state::save_json(
         git,
         "op.json",

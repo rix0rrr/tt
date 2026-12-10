@@ -10,7 +10,7 @@ tt m[ove] pick a branch of the stack and check it out";
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
     let git = Git::new(".");
-    if !git.ok(&["rev-parse", "--git-dir"]) {
+    if git.git_dir().is_err() {
         eprintln!("tt: not inside a git repository");
         std::process::exit(1);
     }

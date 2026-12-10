@@ -30,6 +30,15 @@ shown at a time. Stacks are strictly linear.
 - No clap (three subcommands), no syntax highlighter, no fs-watcher, no
   external diff tools.
 
+**Few git calls.** A git process costs tens of milliseconds, so loading the
+view makes four calls regardless of stack size: `rev-parse` (directories,
+cached), `status --porcelain=v2 --branch` (HEAD, branch, change counts),
+`for-each-ref` (all tips, upstreams, subjects) and one `git log --boundary
+<tips> --not <trunk>`. Ancestry, commit ranges, ahead/behind counts and merge
+detection are computed in memory from that log (`Graph` in `git.rs`); git is
+asked again only for questions about trunk's own history. The first version
+made 43 calls and took 4 s on the author's machine; this takes 0.2 s.
+
 TypeScript (Ink / OpenTUI) was considered. It would work, but needs a Node or
 Bun runtime, starts slower, and its TUI libraries are less mature for
 overlapping, precisely laid-out widgets than ratatui.
@@ -191,9 +200,10 @@ resolves and continues in another terminal, and `tt` follows.
 
 ### Refresh
 
-Poll once a second: a cheap fingerprint (`HEAD`, `for-each-ref`, `git status
---porcelain`, progress of a rebase) and a full reload only when it changes.
-`r` forces a reload.
+Poll once a second: a cheap fingerprint (one `git status` call, plus
+modification times of the ref files, the rebase progress file, tt's state
+and the forge's file) and a full reload only when it changes. `r` forces a
+reload.
 
 ## 6. Commit explorer
 

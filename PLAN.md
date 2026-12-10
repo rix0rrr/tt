@@ -8,7 +8,8 @@ them in order; tick the boxes as you go.
 ```
 src/lib.rs          module list (the binary is a thin `main.rs` on top)
 src/main.rs         argument parsing, dispatch to print / edit / move
-src/git.rs          the ONLY place that spawns git; typed helpers
+src/git.rs          the ONLY place that spawns git; `Snapshot` and `Graph`
+                    (batched reads, in-memory ancestry)
 src/state.rs        .git/tt/*.json load/save, reconcile, undo snapshot, op.json
 src/model.rs        Stack, Branch, Commit; build the row list for rendering
 src/ops.rs          pure planning (Stack, Op) -> Plan, and the executor

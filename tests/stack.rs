@@ -324,3 +324,46 @@ fn dirty_tree_blocks_rewrites() {
             .contains("commit or stash")
     );
 }
+
+#[test]
+fn rename_delete_remove_and_add_existing() {
+    let r = stack3("c");
+    run(
+        &r,
+        Op::Rename {
+            name: "b".into(),
+            to: "bee".into(),
+        },
+    );
+    assert_eq!(view(&r).stack.unwrap().names(), ["a", "bee", "c"]);
+    assert!(r.git.branch_tip("b").is_none());
+
+    // Deleting hands the commits to the branch above.
+    run(&r, Op::Delete { name: "bee".into() });
+    assert!(r.git.branch_tip("bee").is_none());
+    assert_eq!(view(&r).stack.unwrap().names(), ["a", "c"]);
+    assert_eq!(r.subjects("a..c"), ["b", "c"]);
+    assert!(labels(&view(&r)).iter().all(|(_, m)| m.is_empty()));
+
+    // Removing keeps the git branch.
+    run(&r, Op::Remove { name: "a".into() });
+    assert!(r.git.branch_tip("a").is_some());
+    let v = view(&r);
+    assert_eq!(v.stack.as_ref().unwrap().names(), ["c"]);
+    assert_eq!(v.layout.unwrap().branches[0].commits.len(), 3);
+
+    // A branch that is not stacked in git history can still join; it then needs a restack.
+    r.g(&["checkout", "-q", "-b", "side", "main"]);
+    r.commit("side.txt", "s\n", "side");
+    r.g(&["checkout", "-q", "c"]);
+    run(
+        &r,
+        Op::AddExisting {
+            name: "side".into(),
+            at: 1,
+        },
+    );
+    assert_eq!(labels(&view(&r))[0], ("side".into(), "⟳".into()));
+    run(&r, Op::Restack);
+    assert_eq!(r.subjects("main..side"), ["a", "b", "c", "side"]);
+}

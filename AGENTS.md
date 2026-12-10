@@ -37,6 +37,9 @@ All four must be clean before a commit.
 - **Never write `.git/gh-stack` or any other `gh-stack*` file.** Read it;
   change it only by running `gh stack` commands. If a workflow seems to
   need a direct write, stop and ask the user.
+- **Loading the view costs four git calls** (DESIGN §2). Do not add per-branch
+  or per-commit git calls to `model.rs` or `state::reconcile`; get the answer
+  from `Snapshot` or `Graph`. Operations may call git freely.
 - **`tt` state lives in `<git-common-dir>/tt/`** and nowhere else. No config
   files in the work tree, no git notes, no custom refs.
 - **Planning is pure.** `ops.rs` turns `(Stack, Op)` into a plan (rebase

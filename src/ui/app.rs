@@ -116,19 +116,27 @@ impl App {
         app
     }
 
-    /// Cheap summary of everything the view depends on.
+    /// Cheap summary of everything the view depends on: one git call (HEAD,
+    /// index and working tree) plus modification times of the ref files.
     fn fingerprint(&self) -> String {
-        let g = |args: &[&str]| self.git.run(args).unwrap_or_default();
-        let rebase = self
-            .git
-            .rebase_dir()
-            .map(|d| crate::git::read(&d.join("done")).unwrap_or_default().len());
-        format!(
-            "{}\n{}\n{}\n{rebase:?}",
-            g(&["rev-parse", "HEAD"]),
-            g(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]),
-            g(&["status", "--porcelain"])
-        )
+        fn stamp(path: &std::path::Path, out: &mut String) {
+            let Ok(meta) = std::fs::metadata(path) else { return };
+            out.push_str(&format!("{}:{:?}\n", path.display(), meta.modified().ok()));
+            if meta.is_dir() {
+                std::fs::read_dir(path)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .for_each(|e| stamp(&e.path(), out));
+            }
+        }
+        let mut out = self.git.run(&["status", "--porcelain=v2", "--branch"]).unwrap_or_default();
+        for dir in [self.git.common_dir(), self.git.git_dir()].into_iter().flatten() {
+            for name in ["refs", "packed-refs", "rebase-merge/done", "gh-stack", "tt/state.json"] {
+                stamp(&dir.join(name), &mut out);
+            }
+        }
+        out
     }
 
     pub fn reload(&mut self) {

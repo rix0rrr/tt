@@ -1,7 +1,7 @@
 //! tt's own state: `<git-common-dir>/tt/*.json`, and keeping it consistent with git.
 
 use crate::forge::Forge;
-use crate::git::{Git, read};
+use crate::git::{Git, Graph, Snapshot, read};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::PathBuf;
@@ -110,30 +110,30 @@ pub fn save_stack(git: &Git, stack: &Stack, also_replacing: &Stack) -> Result<()
 }
 
 /// Bring `stack` in line with git (DESIGN §3). Returns whether it changed.
-pub fn reconcile(git: &Git, stack: &mut Stack) -> bool {
+pub fn reconcile(git: &Git, stack: &mut Stack, snap: &Snapshot, graph: &Graph) -> bool {
     let before = stack.clone();
-    stack.branches.retain(|b| git.branch_tip(&b.name).is_some());
-    let mut below = git.rev(&stack.trunk).unwrap_or_default();
+    // The graph answers most questions; git is asked only about trunk's history.
+    let is_ancestor = |a: &str, b: &str| graph.is_ancestor(a, b).unwrap_or_else(|| git.is_ancestor(a, b));
+    stack.branches.retain(|b| snap.tip(&b.name).is_some());
+    let mut below = snap.tip(&stack.trunk).unwrap_or_default().to_string();
     for b in &mut stack.branches {
-        let tip = git.branch_tip(&b.name).unwrap();
-        let on_below = git.is_ancestor(&below, &tip);
-        if !b.base.is_empty() && git.is_ancestor(&b.base, &tip) {
+        let tip = snap.tip(&b.name).unwrap();
+        if b.base.is_empty() || !is_ancestor(&b.base, tip) {
+            b.base = if is_ancestor(&below, tip) {
+                below.clone()
+            } else {
+                git.run(&["merge-base", "--fork-point", &below, tip])
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| git.run(&["merge-base", &below, tip]).ok())
+                    .unwrap_or_default()
+            };
+        } else if b.base != below && is_ancestor(&below, tip) && !is_ancestor(&below, &b.base) {
             // Never move a valid base backwards: an older parent tip would hand
             // the parent's removed commits to this branch.
-            if b.base != below && on_below && !git.is_ancestor(&below, &b.base) {
-                b.base = below.clone();
-            }
-        } else if on_below {
             b.base = below.clone();
-        } else {
-            b.base = git
-                .run(&["merge-base", "--fork-point", &below, &tip])
-                .ok()
-                .filter(|s| !s.is_empty())
-                .or_else(|| git.run(&["merge-base", &below, &tip]).ok())
-                .unwrap_or_default();
         }
-        below = tip;
+        below = tip.to_string();
     }
     *stack != before
 }
@@ -198,38 +198,27 @@ pub fn infer(git: &Git, branch: &str) -> Option<Stack> {
 }
 
 /// The branch to treat as current: the checked-out one, or the one being rebased.
-pub fn effective_branch(git: &Git) -> Option<String> {
-    git.current_branch().or_else(|| {
+pub fn effective_branch(git: &Git, snap: &Snapshot) -> Option<String> {
+    snap.branch.clone().or_else(|| {
         let head_name = read(&git.rebase_dir()?.join("head-name"))?;
         head_name.trim().strip_prefix("refs/heads/").map(String::from)
     })
 }
 
-/// The current stack: from state, else the forge, else inferred. Reconciled
-/// and saved unless a rebase is in progress.
-pub fn current_stack(git: &Git, forge: &dyn Forge) -> Result<Option<Stack>> {
+/// The current stack as stored: from state, else the forge, else inferred.
+/// The flag says it is new and must be saved.
+pub fn find_stack(git: &Git, forge: &dyn Forge, snap: &Snapshot) -> Result<Option<(Stack, bool)>> {
     let st = load(git)?;
-    let branch = effective_branch(git);
+    let branch = effective_branch(git, snap);
     let found = branch
         .as_ref()
         .and_then(|b| st.stacks.iter().find(|s| s.index_of(b).is_some()))
         // Not on a stack branch (e.g. on trunk): show the only stack there is.
         .or(if st.stacks.len() == 1 { st.stacks.first() } else { None })
         .cloned();
-    let (mut stack, fresh) = match (found, branch) {
-        (Some(s), _) => (s, false),
-        (None, Some(b)) => match forge.import(git, &b).unwrap_or(None).or_else(|| infer(git, &b)) {
-            Some(s) => (s, true),
-            None => return Ok(None),
-        },
-        (None, None) => return Ok(None),
-    };
-    if git.rebase_dir().is_some() {
-        return Ok(Some(stack));
-    }
-    let before = stack.clone();
-    if reconcile(git, &mut stack) || fresh {
-        save_stack(git, &stack, &before)?;
-    }
-    Ok(if stack.branches.is_empty() { None } else { Some(stack) })
+    Ok(match (found, branch) {
+        (Some(s), _) => Some((s, false)),
+        (None, Some(b)) => forge.import(git, &b).unwrap_or(None).or_else(|| infer(git, &b)).map(|s| (s, true)),
+        (None, None) => None,
+    })
 }
