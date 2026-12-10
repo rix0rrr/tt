@@ -65,8 +65,8 @@ fn edit_mode_restacks_moves_and_adds_a_branch() {
     assert_eq!(app.msg, "done (u to undo)");
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
 
-    // Cursor is on `a` (row of a2). Add a branch at the commit below it; accept the suggestion.
-    keys(&mut app, "ljb");
+    // The cursor is on commit `a`, below a2. Add a branch there; accept the suggestion.
+    keys(&mut app, "lb");
     assert!(screen(&mut app).iter().any(|l| l.contains("a-1█")));
     keys(&mut app, "\n");
     assert_eq!(app.view.stack.as_ref().unwrap().names(), ["a-1", "a", "b", "c"]);
@@ -305,7 +305,10 @@ fn stack_commands_work_from_the_explorer() {
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
 
     // Keys the explorer uses itself keep their meaning there: `d` pages, it does not drop.
-    keys(&mut app, " \td");
+    keys(&mut app, " ");
+    let shown = screen(&mut app);
+    assert!(app.explorer.is_some(), "msg={:?} cursor={:?} rows={shown:#?}", app.msg, app.cursor);
+    keys(&mut app, "\td");
     assert!(app.explorer.is_some());
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
 }

@@ -147,6 +147,10 @@ impl App {
             Err(e) => self.msg = e.to_string(),
         }
         self.cursor.row = self.cursor.row.min(self.view.rows.len().saturating_sub(1));
+        // Rows can shift under the cursor. The restack line is not selectable.
+        if self.row().is_some_and(|r| r.kind == Kind::RestackLine) {
+            self.cursor.row = (self.cursor.row + 1).min(self.view.rows.len().saturating_sub(1));
+        }
         if let Some(ex) = &mut self.explorer
             && (ex.reload(&self.git).is_err() || (ex.can_stage() && ex.files.is_empty()))
         {
