@@ -170,7 +170,7 @@ Top of the stack is at the top of the screen, trunk at the bottom.
  …ture/login-3 ↑2  a1b2c3d Add login form validation
                    d4e5f6a Wire up form
  …ture/login-2     0a9b8c7 Add session store
-── needs restack ───────────────────────────────
+───────────────────(needs restack)──────────────
                    ○ working copy     3 files
                    ● staged           1 file
  …ture/login-1     5566778 Fix found during review
@@ -184,7 +184,8 @@ Top of the stack is at the top of the screen, trunk at the bottom.
 - The branch column has a fixed maximum width; long names are truncated with
   an ellipsis **on the left**. The selected branch is drawn in full,
   overlapping the commit column, without shifting any layout.
-- A gray **`needs restack`** line is drawn under the lowest stale branch.
+- A gray **`(needs restack)`** rule is drawn under the lowest stale branch,
+  with the words starting at the commit column.
   Restacking replays that branch and everything above it, so the whole part
   above the line is stale, and nothing below it is. The line is not
   selectable.
@@ -249,6 +250,14 @@ Operations run immediately; there is no pending plan.
 no rebase in progress. Everything except restack also needs the stack to be
 fully restacked. Otherwise the key shows a one-line reason.
 
+**Restack stashes.** Restack (`R`, and the restack that a checkout triggers)
+does not refuse a dirty tree: it runs `git stash push`, restacks, goes to the
+branch it ends on, and pops the stash there, staged changes still staged. If
+the rebase stops, the stash waits (its sha is in `op.json`, and the rebase
+view says so) and is popped when the rebase ends, whether finished or
+aborted. If the pop conflicts, git keeps the stash entry and `tt` says the
+changes are still in `git stash`. Untracked files are left where they are.
+
 **One engine.** Each rewriting operation is a pure function from
 `(Stack, Op)` to a rebase todo for the affected range: `pick`, `squash`,
 `reword` and `drop` lines plus an `update-ref refs/heads/<branch>` after each
@@ -267,7 +276,7 @@ uses exactly the same path. Requires git 2.38.
 | Operation | Effect |
 |---|---|
 | Restack | Todo of every branch's `base..tip` from the lowest stale branch up. |
-| Check out a branch | Plain `git checkout` below the line. A branch above the line is first restacked **up to and including itself** (branches above it stay stale and the line moves up), then checked out; if that rebase stops, you land on the branch once you finish it, or back where you were if you abort. With uncommitted changes the restack is skipped and tt says so. |
+| Check out a branch | Plain `git checkout` below the line. A branch above the line is first restacked **up to and including itself** (branches above it stay stale and the line moves up), then checked out; if that rebase stops, you land on the branch once you finish it, or back where you were if you abort. Uncommitted changes come along, as with a plain checkout (see "Restack stashes"). |
 | Move commit up/down | Swap with its neighbor. If the neighbor is a branch boundary, the commit changes branch: that is a plain `update-ref` of the label, no rebase. |
 | Move branch up/down | Swap two adjacent branches, each with all its commits. |
 | Shift label up/down | Move only the label by one commit (`update-ref`). |

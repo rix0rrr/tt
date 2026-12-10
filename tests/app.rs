@@ -59,7 +59,7 @@ fn edit_mode_restacks_moves_and_adds_a_branch() {
             .position(|l| l.contains(text))
             .unwrap_or_else(|| panic!("{text} not in {s:#?}"))
     };
-    assert!(row(" b ") < row("── needs restack ─") && row("── needs restack ─") < row("a2"));
+    assert!(row(" b ") < row("─(needs restack)─") && row("─(needs restack)─") < row("a2"));
 
     keys(&mut app, "R");
     assert_eq!(app.msg, "done (u to undo)");
@@ -128,12 +128,16 @@ fn moving_to_a_stale_branch_restacks_up_to_it() {
     assert_eq!(r.subjects("main..b"), ["a", "a2", "b"]);
     assert_eq!(r.g(&["rev-parse", "c"]), c_before, "branches above the target are left alone");
 
-    // `c` is still above the line; a dirty tree skips the restack but still moves.
+    // `c` is still above the line. Uncommitted changes are stashed around the
+    // restack and come along to the branch, as with a plain checkout.
     r.write("b.txt", "dirty\n");
+    r.write("root.txt", "staged\n");
+    r.g(&["add", "root.txt"]);
     let mut again = app(&r, Mode::Move);
-    assert!(screen(&mut again).iter().any(|l| l.contains("── needs restack ─")));
+    assert!(screen(&mut again).iter().any(|l| l.contains("─(needs restack)─")));
     keys(&mut again, "k\n");
     assert_eq!(r.git.current_branch().unwrap(), "c");
-    assert_eq!(r.g(&["rev-parse", "c"]), c_before);
-    assert!(again.msg.contains("without restacking"));
+    assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
+    assert_eq!(r.g(&["status", "--porcelain"]), " M b.txt\nM  root.txt", "staged stays staged");
+    assert_eq!(r.g(&["stash", "list"]), "");
 }

@@ -335,6 +335,10 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
             true => "REBASE IN PROGRESS: run `git rebase --continue` in another terminal".into(),
             false => format!("REBASE STOPPED: conflicts in {}", rb.conflicts.join(", ")),
         });
+        if state::load_json::<state::PendingOp>(git, "op.json")?.is_some_and(|op| op.stash.is_some()) {
+            view.notes
+                .push("Your uncommitted changes are stashed; tt restores them when the rebase ends.".into());
+        }
         let below = view
             .stack
             .as_ref()

@@ -110,6 +110,8 @@ pub struct Plan {
     pub interactive: bool,
     /// Branch to end on instead of the one checked out before.
     pub checkout: Option<String>,
+    /// Stash uncommitted changes around the operation instead of refusing.
+    pub autostash: bool,
 }
 
 /// Branch name and its (todo command, sha) lines, bottom to top.
@@ -282,6 +284,7 @@ pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
             let mut p = Plan {
                 stack: stack.clone(),
                 checkout: upto.clone(),
+                autostash: true,
                 ..Default::default()
             };
             let mut todo = String::new();
@@ -433,7 +436,8 @@ pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
         bail!("check out another branch before deleting this one");
     }
     let moves_current = plan.refs.iter().any(|(n, _)| is_current(n));
-    if (plan.rebase.is_some() || moves_current) && !git.is_clean() {
+    let dirty = (plan.rebase.is_some() || moves_current) && !git.is_clean();
+    if dirty && !plan.autostash {
         bail!("commit or stash your changes first");
     }
     if let Some((_, to)) = &plan.rename
@@ -450,6 +454,39 @@ pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
         }
     }
 
+    // Uncommitted changes ride along in a stash and come back at the end.
+    let stash = match dirty {
+        true => {
+            git.run(&["stash", "push", "--quiet", "-m", "tt: uncommitted changes during restack"])?;
+            Some(git.run(&["rev-parse", "refs/stash"])?)
+        }
+        false => None,
+    };
+    let result = apply(git, prev, plan, current, moves_current, &stash);
+    // If it failed before the rebase took over, the stash is still ours to restore.
+    if let (Err(_), Some(sha)) = (&result, &stash)
+        && state::load_json::<PendingOp>(git, "op.json")?.is_none()
+    {
+        pop_stash(git, sha);
+    }
+    result
+}
+
+const STASH_CONFLICT: &str = "your uncommitted changes did not apply cleanly; they are still in `git stash`";
+
+/// Restore a stash made by tt, wherever it now is in the stash list.
+/// False if it did not apply cleanly; git then keeps it in the list.
+fn pop_stash(git: &Git, sha: &str) -> bool {
+    let list = git.run(&["stash", "list", "--format=%H"]).unwrap_or_default();
+    let Some(i) = list.lines().position(|l| l == sha) else {
+        return true;
+    };
+    let entry = format!("stash@{{{i}}}");
+    // With the index if possible, so staged changes stay staged.
+    git.ok(&["stash", "pop", "--quiet", "--index", &entry]) || git.ok(&["stash", "pop", "--quiet", &entry])
+}
+
+fn apply(git: &Git, prev: &Stack, plan: &Plan, current: Option<String>, moves_current: bool, stash: &Option<String>) -> Result<Outcome> {
     // Snapshot every branch this plan can touch.
     let mut names = prev.names();
     names.extend(plan.stack.names());
@@ -493,6 +530,9 @@ pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
         if let Some(b) = &plan.checkout {
             git.run(&["checkout", "--quiet", b])?;
         }
+        if stash.as_ref().is_some_and(|sha| !pop_stash(git, sha)) {
+            bail!("done, but {STASH_CONFLICT}");
+        }
         return Ok(Outcome::Done);
     };
     let todo = git.common_dir()?.join("tt").join("todo");
@@ -512,6 +552,7 @@ pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
         &PendingOp {
             original_branch: current,
             on_success: plan.checkout.clone(),
+            stash: stash.clone(),
             rebased_tip_before: git.branch_tip(&rb.branch).unwrap_or_default(),
             rebased_branch: rb.branch.clone(),
             prev: prev.clone(),
@@ -535,15 +576,18 @@ pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
     if git.rebase_dir().is_some() {
         return Ok(Outcome::RebaseStopped);
     }
-    finish_pending(git)?;
-    match failure {
-        Some(msg) => bail!(msg),
-        None => Ok(Outcome::Done),
+    let stash_ok = settle(git)?.is_none_or(|(_, stash_ok)| stash_ok);
+    match (failure, stash_ok) {
+        (Some(msg), _) => bail!(msg),
+        (None, false) => bail!("done, but {STASH_CONFLICT}"),
+        (None, true) => Ok(Outcome::Done),
     }
 }
 
-/// Settle a tt-initiated rebase once git is done with it. Returns what happened.
-pub fn finish_pending(git: &Git) -> Result<Option<&'static str>> {
+/// Settle a tt-initiated rebase once git is done with it: save the state,
+/// go to the right branch, restore stashed changes.
+/// Returns (aborted, stash restored cleanly), or None if there was nothing to settle.
+fn settle(git: &Git) -> Result<Option<(bool, bool)>> {
     if git.rebase_dir().is_some() {
         return Ok(None);
     }
@@ -565,12 +609,25 @@ pub fn finish_pending(git: &Git) -> Result<Option<&'static str>> {
         // Best effort: uncommitted changes made since may be in the way.
         let _ = git.run(&["checkout", "--quiet", b]);
     }
+    let stash_ok = op.stash.as_ref().is_none_or(|sha| pop_stash(git, sha));
     state::remove(git, "op.json");
     state::remove(git, "todo");
-    Ok(Some(if aborted {
-        "rebase aborted; nothing changed"
-    } else {
-        "rebase finished"
+    Ok(Some((aborted, stash_ok)))
+}
+
+/// `settle`, described in words for the user.
+pub fn finish_pending(git: &Git) -> Result<Option<String>> {
+    Ok(settle(git)?.map(|(aborted, stash_ok)| {
+        let what = if aborted {
+            "rebase aborted; nothing changed"
+        } else {
+            "rebase finished"
+        };
+        if stash_ok {
+            what.to_string()
+        } else {
+            format!("{what}, but {STASH_CONFLICT}")
+        }
     }))
 }
 

@@ -113,7 +113,9 @@ pub fn render(view: &View, cursor: Option<Cursor>, area: Rect, buf: &mut Buffer)
         let here = cursor.filter(|c| c.row == i);
         let select = Style::new().add_modifier(Modifier::REVERSED);
         if row.kind == Kind::RestackLine {
-            let line = format!("── needs restack {}", "─".repeat(area.width as usize));
+            // The words start where the commit column does.
+            let rule = "─".repeat(area.width as usize);
+            let line = format!("{}(needs restack){rule}", "─".repeat(bw + 2));
             buf.set_stringn(area.x, y, line, area.width as usize, Style::new().fg(LINE_GRAY));
             continue;
         }

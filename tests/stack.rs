@@ -313,19 +313,45 @@ fn remote_markers() {
 }
 
 #[test]
-fn dirty_tree_blocks_rewrites() {
+fn dirty_tree_blocks_rewrites_but_restack_stashes() {
     let r = stack3("a");
-    r.commit("a2.txt", "x\n", "a2");
+    view(&r);
     r.write("a.txt", "dirty\n");
     let v = view(&r);
     let stack = v.stack.unwrap();
-    let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: None }).unwrap();
+    let plan = ops::plan(
+        &stack,
+        &v.layout.unwrap(),
+        &Op::MoveBranch {
+            name: "a".into(),
+            up: true,
+        },
+    )
+    .unwrap();
     assert!(
         ops::execute(&r.git, &stack, &plan)
             .unwrap_err()
             .to_string()
             .contains("commit or stash")
     );
+
+    // A restack that stops keeps the changes stashed until the rebase ends.
+    r.g(&["checkout", "-q", "a.txt"]);
+    r.g(&["checkout", "-q", "b"]);
+    r.commit("a.txt", "from b\n", "b edits a");
+    r.g(&["checkout", "-q", "a"]);
+    r.commit("a.txt", "from a\n", "a2");
+    r.write("root.txt", "dirty\n");
+    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::RebaseStopped);
+    let v = view(&r);
+    assert!(v.notes.iter().any(|n| n.contains("stashed")), "{:?}", v.notes);
+    r.write("a.txt", "resolved\n");
+    r.g(&["add", "a.txt"]);
+    r.git.run_env(&["rebase", "--continue"], &[("GIT_EDITOR", "true")]).unwrap();
+    view(&r);
+    assert_eq!(r.git.current_branch().unwrap(), "a");
+    assert_eq!(std::fs::read_to_string(r.path().join("root.txt")).unwrap(), "dirty\n");
+    assert_eq!(r.g(&["stash", "list"]), "");
 }
 
 #[test]
@@ -369,4 +395,28 @@ fn rename_delete_remove_and_add_existing() {
     assert_eq!(stale(&view(&r)), ["side"]);
     run(&r, Op::Restack { upto: None });
     assert_eq!(r.subjects("main..side"), ["a", "b", "c", "side"]);
+}
+
+#[test]
+fn stash_that_no_longer_applies_is_kept() {
+    let r = stack3("b");
+    view(&r);
+    r.commit("a.txt", "from b\n", "b edits a");
+    r.g(&["checkout", "-q", "a"]);
+    r.commit("a2.txt", "x\n", "a2");
+    r.write("a.txt", "dirty\n");
+
+    // Landing on `b`, where a.txt changed underneath the uncommitted edit.
+    let v = view(&r);
+    let stack = v.stack.unwrap();
+    let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: Some("b".into()) }).unwrap();
+    let err = ops::execute(&r.git, &stack, &plan).unwrap_err().to_string();
+    assert!(err.contains("still in `git stash`"), "{err}");
+    assert_eq!(r.git.current_branch().unwrap(), "b");
+    assert_eq!(
+        r.subjects("main..b"),
+        ["a", "a2", "b", "b edits a"],
+        "the restack itself went through"
+    );
+    assert_eq!(r.g(&["stash", "list"]).lines().count(), 1, "the changes are not lost");
 }

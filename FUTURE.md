@@ -10,7 +10,8 @@ Not in v1. Do not build these without being asked.
 - **Merge commits inside a stack** (v1: warn and show the stack read-only).
 - **Drive a stopped rebase from tt**: continue, skip, abort, open `$EDITOR`
   on a conflicted file, built-in conflict resolver.
-- **Autostash** so that operations work with a dirty working tree.
+- **Autostash for operations other than restack** (move, squash, drop, …).
+  Restack already stashes and pops.
 - **Tree-shaped stacks** and showing several stacks at once.
 - **Worktrees** and coexistence with Graphite, git-branchless, jj.
 - **Other forges** (GitLab, …) behind the `Forge` trait; PR and CI status in

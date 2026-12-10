@@ -55,6 +55,9 @@ pub struct PendingOp {
     /// Branch to check out instead when the rebase completes.
     #[serde(default)]
     pub on_success: Option<String>,
+    /// Sha of the stash holding the user's uncommitted changes, if tt made one.
+    #[serde(default)]
+    pub stash: Option<String>,
     pub rebased_branch: String,
     pub rebased_tip_before: String,
     pub prev: Stack,

@@ -231,18 +231,15 @@ impl App {
                 (Some(s), Some(l)) => matches!((s.index_of(&name), l.first_stale()), (Some(i), Some(first)) if i >= first),
                 _ => false,
             };
-        if stale && self.git.is_clean() {
+        if stale {
             self.run_op(Op::Restack { upto: Some(name.clone()) }, screen);
-            if self.msg.starts_with("done") {
+            if self.msg.starts_with("done (") {
                 self.msg = format!("restacked up to {name} (u to undo)");
             }
             return Ok(());
         }
         self.git.run(&["checkout", "--quiet", &name])?;
         self.reload();
-        if stale {
-            self.msg = format!("checked out {name} without restacking it: there are uncommitted changes");
-        }
         Ok(())
     }
 
