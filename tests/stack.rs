@@ -422,7 +422,7 @@ fn stash_that_no_longer_applies_is_kept() {
 }
 
 #[test]
-fn works_from_a_subdirectory_and_reports_progress() {
+fn works_from_a_subdirectory() {
     let r = stack3("a");
     view(&r);
     r.commit("a2.txt", "x\n", "a2");
@@ -437,11 +437,8 @@ fn works_from_a_subdirectory_and_reports_progress() {
     let v = model::load(&git, &NoForge).unwrap();
     let stack = v.stack.unwrap();
     let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: None }).unwrap();
-    let mut seen = vec![];
-    let outcome = ops::execute_with_progress(&git, &NoForge, &stack, &plan, &mut |done, total| seen.push((done, total)));
-    assert_eq!(outcome.unwrap(), Outcome::Done);
+    assert_eq!(ops::execute(&git, &NoForge, &stack, &plan).unwrap(), Outcome::Done);
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
-    assert!(seen.iter().all(|(done, total)| done <= total), "{seen:?}");
 }
 
 #[test]
@@ -470,19 +467,4 @@ fn edit_runs_an_interactive_rebase_over_the_whole_stack() {
 
     ops::undo(&r.git, &NoForge).unwrap();
     assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
-}
-
-#[test]
-fn streaming_reports_output_and_errors() {
-    let r = stack3("a");
-    let mut seen = vec![];
-    r.git
-        .run_streaming(&["checkout", "--progress", "b"], &mut |l| seen.push(l.to_string()))
-        .unwrap();
-    assert!(seen.iter().any(|l| l.contains("Switched to branch 'b'")), "{seen:?}");
-    let err = r
-        .git
-        .run_streaming(&["checkout", "--progress", "no-such-branch"], &mut |_| {})
-        .unwrap_err();
-    assert!(err.to_string().contains("no-such-branch"), "{err}");
 }

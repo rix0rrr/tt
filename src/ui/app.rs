@@ -28,8 +28,8 @@ pub enum Mode {
 pub trait Screen {
     fn suspend(&mut self);
     fn resume(&mut self);
-    /// Show a line about a running operation; None when it is over.
-    fn progress(&mut self, _text: Option<&str>) {}
+    /// While suspended: wait for Enter, so that what a command printed can be read.
+    fn pause(&mut self) {}
 }
 
 enum Then {
@@ -249,7 +249,7 @@ impl App {
             }
             return Ok(());
         }
-        self.git_visible(&["checkout", "--progress", &name], screen)?;
+        self.git_visible(&["checkout", &name], screen)?;
         self.reload();
         Ok(())
     }
@@ -262,7 +262,7 @@ impl App {
             (Some(l), _) if self.cursor.on_branch => self.checkout(l.name.clone(), screen),
             (_, Some(sha)) => {
                 let sha = sha.to_string();
-                self.git_visible(&["checkout", "--progress", "--detach", &sha], screen)?;
+                self.git_visible(&["checkout", "--detach", &sha], screen)?;
                 self.reload();
                 self.msg = format!("checked out commit {}; HEAD is detached", &sha[..7.min(sha.len())]);
                 Ok(())
@@ -299,18 +299,19 @@ impl App {
     fn execute(&self, op: &Op, screen: &mut dyn Screen) -> Result<Outcome> {
         let stack = self.view.stack.as_ref().context("there is no stack")?;
         let plan = ops::plan(stack, self.view.layout.as_ref().context("there is no stack")?, op)?;
-        if plan.interactive {
+        // A rebase gets the terminal: git shows its own progress and, when it
+        // stops, says why.
+        let takes_terminal = plan.rebase.is_some();
+        if takes_terminal {
             screen.suspend();
         }
-        if plan.rebase.is_some() && !plan.interactive {
-            screen.progress(Some("Rebasing…"));
-        }
-        let mut report = |done: usize, total: usize| screen.progress(Some(&format!("Rebasing: step {done} of {total}…")));
-        let outcome = ops::execute_with_progress(&self.git, self.forge.as_ref(), stack, &plan, &mut report);
-        if plan.interactive {
+        let outcome = ops::execute(&self.git, self.forge.as_ref(), stack, &plan);
+        if takes_terminal {
+            if matches!(outcome, Ok(Outcome::RebaseStopped)) {
+                screen.pause();
+            }
             screen.resume();
         }
-        screen.progress(None);
         outcome
     }
 
@@ -436,16 +437,23 @@ impl App {
         self.msg = result.map(|()| "published".to_string()).unwrap_or_else(|e| e.to_string());
     }
 
-    /// Run a git command that can take a while, showing what it prints on the
-    /// status line as it goes.
+    /// Run a git command that can take a while, with the terminal handed to
+    /// git as for `gh stack`. If it fails, wait so that the reason can be read.
     fn git_visible(&self, args: &[&str], screen: &mut dyn Screen) -> Result<()> {
-        screen.progress(Some(&format!(
-            "git {}…",
-            args.iter().filter(|a| !a.starts_with("--")).copied().collect::<Vec<_>>().join(" ")
-        )));
-        let result = self.git.run_streaming(args, &mut |line| screen.progress(Some(line)));
-        screen.progress(None);
-        result
+        screen.suspend();
+        let result = self.git.visible(args, &[]);
+        if !matches!(result, Ok((true, _))) {
+            screen.pause();
+        }
+        screen.resume();
+        match result? {
+            (true, _) => Ok(()),
+            (false, err) => bail!(
+                "git {} failed{}",
+                args[0],
+                err.lines().next().map(|l| format!(": {l}")).unwrap_or_default()
+            ),
+        }
     }
 
     fn fetch(&mut self, screen: &mut dyn Screen) -> Result<()> {
@@ -456,13 +464,13 @@ impl App {
             .or(remotes.lines().next())
             .context("there is no remote")?
             .to_string();
-        self.git_visible(&["fetch", "--progress", "--prune", &remote], screen)?;
+        self.git_visible(&["fetch", "--prune", &remote], screen)?;
         self.msg = "fetched".into();
         // Fast-forward trunk so that restacking picks up what was merged.
         if let Some(trunk) = self.view.stack.as_ref().map(|s| s.trunk.clone()) {
             let forwarded = match self.view.head_branch.as_ref() == Some(&trunk) {
                 true => self.git_visible(&["merge", "--ff-only", &format!("{remote}/{trunk}")], screen),
-                false => self.git_visible(&["fetch", "--progress", &remote, &format!("{trunk}:{trunk}")], screen),
+                false => self.git_visible(&["fetch", &remote, &format!("{trunk}:{trunk}")], screen),
             };
             if forwarded.is_err() {
                 self.msg = format!("fetched; {trunk} could not be fast-forwarded");
@@ -878,29 +886,14 @@ impl Screen for Terminal {
     fn resume(&mut self) {
         self.0 = ratatui::init();
     }
-    fn progress(&mut self, text: Option<&str>) {
-        use ratatui::crossterm::{cursor::MoveTo, queue, style::Print, terminal};
-        use std::io::Write;
-        let Some(text) = text else {
-            // The line was written behind ratatui's back: have it repaint everything.
-            let _ = self.0.clear();
-            return;
-        };
-        // The operation blocks the event loop, so write the status line directly.
-        let (cols, rows) = terminal::size().unwrap_or((80, 24));
-        let line: String = text.chars().take(cols as usize).collect();
-        let mut out = std::io::stdout();
-        let _ = queue!(
-            out,
-            MoveTo(0, rows.saturating_sub(1)),
-            terminal::Clear(terminal::ClearType::CurrentLine),
-            Print(line)
-        );
-        let _ = out.flush();
+    fn pause(&mut self) {
+        println!("\nPress Enter to return to tt.");
+        let _ = std::io::stdin().read_line(&mut String::new());
     }
 }
 
-pub fn run(git: Git, forge: Box<dyn Forge>, mode: Mode) -> Result<()> {
+pub fn run(mut git: Git, forge: Box<dyn Forge>, mode: Mode) -> Result<()> {
+    git.show_output = true;
     let mut app = App::new(git, forge, mode);
     app.links = super::hyperlinks_supported(|k| std::env::var(k).ok(), std::io::stdout().is_terminal());
     // Watch for changes made in other terminals, once a second, without ever

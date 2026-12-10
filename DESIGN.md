@@ -372,11 +372,15 @@ branch's last commit. `tt` then runs a single
 GIT_SEQUENCE_EDITOR="cp <todo>" git rebase -i --onto <base> <base> <top-branch>
 ```
 
-and checks the original branch out again. `<top-branch>` is the top of the
+and checks the original branch out again. It is **one rebase for the whole
+affected part of the stack**, never one per branch. `<top-branch>` is the top of the
 stack *after* the operation; every other branch moves through its
 `update-ref` line. Everything below the first changed branch is left alone.
 Because the todo may pick arbitrary commits, restacking diverged branches
-uses exactly the same path. Requires git 2.38.
+uses exactly the same path. (Plain `git rebase --update-refs --onto` would
+do for a stack that is stale in one place. Stale in two places, the range
+it replays also contains the outdated copies of the lower commits; tt's list
+names each branch's own commits and nothing else.) Requires git 2.38.
 
 | Operation | Effect |
 |---|---|
@@ -399,18 +403,12 @@ uses exactly the same path. Requires git 2.38.
 | Discard structure changes | Drop the pending copy and follow the forge's stack again. |
 | Undo | Restore `undo.json`. |
 
-For squash, reword and `E` the TUI is suspended while git runs the editor.
-
-**Output of slow commands.** `fetch` and `checkout` run with `--progress`,
-and each line git prints (progress meters included) is shown on the status
-line as it arrives. They run without a terminal, so a password prompt fails
-instead of hanging (`GIT_TERMINAL_PROMPT=0`).
-
-**Progress.** While git rebases (restack and every other rewriting
-operation that is not waiting for your editor), the status line shows
-`Rebasing: step N of M…`, read a few times a second from git's own
-`rebase-merge/msgnum` and `end` files. A step is one line of the todo: a
-commit or a branch label.
+**Git gets the terminal.** For `fetch`, `checkout` and every rebase (restack
+included), `tt` steps aside the way it does for `gh stack`: it leaves the
+full-screen view, lets git print its own progress and messages and ask its
+own questions, and comes back when git returns. If the command fails, or a
+rebase stops on a conflict, `tt` waits for Enter first, so that what git
+said can be read. `tt` does not capture or re-display git's output.
 
 **Paths.** `tt` is often started in a subdirectory, where git reports its
 directory as `../../.git`. Every path `tt` hands to git is made absolute

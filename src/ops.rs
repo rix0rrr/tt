@@ -1,7 +1,7 @@
 //! Stack operations: pure planning (`plan`) and the one executor (`execute`).
 
 use crate::forge::Forge;
-use crate::git::{Git, read};
+use crate::git::Git;
 use crate::state::{self, Branch, PendingOp, Stack, Undo};
 use anyhow::{Context, Result, bail};
 
@@ -516,18 +516,6 @@ pub enum Outcome {
 
 /// Run a plan. `prev` is the stack before the operation.
 pub fn execute(git: &Git, forge: &dyn Forge, prev: &Stack, plan: &Plan) -> Result<Outcome> {
-    execute_with_progress(git, forge, prev, plan, &mut |_, _| {})
-}
-
-/// As `execute`. While git rebases, `progress` is called with (steps done,
-/// steps in total) a few times a second.
-pub fn execute_with_progress(
-    git: &Git,
-    forge: &dyn Forge,
-    prev: &Stack,
-    plan: &Plan,
-    progress: &mut dyn FnMut(usize, usize),
-) -> Result<Outcome> {
     if git.rebase_dir().is_some() {
         bail!("a rebase is in progress; finish it first");
     }
@@ -566,7 +554,7 @@ pub fn execute_with_progress(
         }
         false => None,
     };
-    let result = apply(git, forge, prev, plan, current, &stash, progress);
+    let result = apply(git, forge, prev, plan, current, &stash);
     // If it failed before the rebase took over, the stash is still ours to restore.
     if let (Err(_), Some(sha)) = (&result, &stash)
         && state::load_json::<PendingOp>(git, "op.json")?.is_none()
@@ -590,15 +578,7 @@ fn pop_stash(git: &Git, sha: &str) -> bool {
     git.ok(&["stash", "pop", "--quiet", "--index", &entry]) || git.ok(&["stash", "pop", "--quiet", &entry])
 }
 
-fn apply(
-    git: &Git,
-    forge: &dyn Forge,
-    prev: &Stack,
-    plan: &Plan,
-    current: Option<String>,
-    stash: &Option<String>,
-    progress: &mut dyn FnMut(usize, usize),
-) -> Result<Outcome> {
+fn apply(git: &Git, forge: &dyn Forge, prev: &Stack, plan: &Plan, current: Option<String>, stash: &Option<String>) -> Result<Outcome> {
     let moves_current = plan.refs.iter().any(|(n, _)| current.as_ref() == Some(n));
     // Snapshot every branch this plan can touch.
     let mut names = prev.names();
@@ -677,33 +657,26 @@ fn apply(
     // git appends the todo file's path to this command.
     let editor = format!("cp '{}'", todo.display().to_string().replace('\'', r"'\''"));
     let args = ["rebase", "-i", "--onto", &rb.onto, &rb.onto, &rb.branch];
-    let failure = if rb.todo.is_empty() {
+    let sequence = ("GIT_SEQUENCE_EDITOR", editor.as_str());
+    let (ok, err) = if rb.todo.is_empty() {
         // The user's own editor, on git's own todo list for the whole stack.
         // Start from the top branch: `--update-refs` leaves out a branch that
         // is checked out when the list is written, and it must not be one
         // from the middle of the stack.
         git.run(&["checkout", "--quiet", &rb.branch])?;
-        let args = ["rebase", "-i", "--update-refs", "--onto", &rb.onto, &rb.onto];
-        (!git.interactive(&args, &[])?).then(|| "the rebase did not run".to_string())
+        (
+            git.interactive(&["rebase", "-i", "--update-refs", "--onto", &rb.onto, &rb.onto], &[])?,
+            String::new(),
+        )
     } else if plan.interactive {
-        (!git.interactive(&args, &[("GIT_SEQUENCE_EDITOR", &editor)])?).then(|| "git rebase failed".to_string())
+        (git.interactive(&args, &[sequence])?, String::new())
     } else {
-        // git keeps its position in these two files while it works.
-        let dir = git.git_dir()?.join("rebase-merge");
-        let number = |file: &str| read(&dir.join(file)).and_then(|s| s.trim().parse::<usize>().ok());
-        let mut tick = || {
-            if let (Some(done), Some(total)) = (number("msgnum"), number("end")) {
-                progress(done, total);
-            }
-        };
-        let (code, err) = git.raw_watched(&args, &[("GIT_SEQUENCE_EDITOR", &editor), ("GIT_EDITOR", "true")], &mut tick)?;
-        (code != 0).then(|| {
-            err.lines()
-                .find(|l| l.starts_with("error") || l.starts_with("fatal"))
-                .unwrap_or("git rebase failed")
-                .to_string()
-        })
+        git.visible(&args, &[sequence, ("GIT_EDITOR", "true")])?
     };
+    let failure = (!ok).then(|| {
+        let reason = err.lines().find(|l| l.starts_with("error") || l.starts_with("fatal"));
+        reason.unwrap_or("git rebase failed").to_string()
+    });
     if git.rebase_dir().is_some() {
         return Ok(Outcome::RebaseStopped);
     }

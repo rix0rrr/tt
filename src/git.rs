@@ -9,6 +9,9 @@ use std::process::{Command, Stdio};
 #[derive(Clone, Debug)]
 pub struct Git {
     pub dir: PathBuf,
+    /// Let `visible` commands print to the terminal. Off by default, so that
+    /// tests and `tt` without a TUI stay quiet.
+    pub show_output: bool,
     /// (git dir, common dir), looked up once: every git call costs tens of milliseconds.
     dirs: OnceCell<(PathBuf, PathBuf)>,
 }
@@ -20,6 +23,7 @@ impl Git {
         let dir = dir.into();
         Git {
             dir: std::path::absolute(&dir).unwrap_or(dir),
+            show_output: false,
             dirs: OnceCell::new(),
         }
     }
@@ -68,82 +72,15 @@ impl Git {
         ))
     }
 
-    /// Run git and call `tick` every 100 ms until it exits. Returns (exit code, stderr).
-    pub fn raw_watched(&self, args: &[&str], env: &[(&str, &str)], tick: &mut dyn FnMut()) -> Result<(i32, String)> {
-        use std::io::Read;
-        let mut child = self
-            .cmd(args)
-            .envs(env.iter().copied())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("could not run git")?;
-        // Read stderr as it comes, so a chatty git never blocks on a full pipe.
-        let mut pipe = child.stderr.take().unwrap();
-        let reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = pipe.read_to_string(&mut text);
-            text
-        });
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            tick();
-        };
-        Ok((status.code().unwrap_or(-1), reader.join().unwrap_or_default()))
-    }
-
-    /// Run git and hand over each line it prints as it prints it: progress
-    /// meters included, which git separates with carriage returns.
-    pub fn run_streaming(&self, args: &[&str], on_output: &mut dyn FnMut(&str)) -> Result<()> {
-        use std::io::Read;
-        let mut child = self
-            .cmd(args)
-            // There is no terminal to answer a password prompt on: fail instead of hanging.
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("could not run git")?;
-        let mut pipe = child.stderr.take().unwrap();
-        let (mut line, mut last, mut error) = (String::new(), String::new(), None);
-        let mut emit = |line: &mut String| {
-            let text = line.trim();
-            if !text.is_empty() {
-                on_output(text);
-                last = text.to_string();
-                if text.starts_with("error") || text.starts_with("fatal") {
-                    error.get_or_insert(text.to_string());
-                }
-            }
-            line.clear();
-        };
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = pipe.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            for ch in String::from_utf8_lossy(&buf[..n]).chars() {
-                match ch {
-                    '\n' | '\r' => emit(&mut line),
-                    _ => line.push(ch),
-                }
-            }
+    /// Run a command the user should watch (fetch, checkout, rebase): git gets
+    /// the terminal and prints there. Returns whether it exited 0, and what it
+    /// printed on stderr if that was captured (see `show_output`).
+    pub fn visible(&self, args: &[&str], env: &[(&str, &str)]) -> Result<(bool, String)> {
+        if self.show_output {
+            return Ok((self.interactive(args, env)?, String::new()));
         }
-        emit(&mut line);
-        if !child.wait()?.success() {
-            bail!(
-                "git {}: {}",
-                args[0],
-                error.unwrap_or(if last.is_empty() { "failed".into() } else { last })
-            );
-        }
-        Ok(())
+        let (code, _, err) = self.raw(args, env)?;
+        Ok((code == 0, err))
     }
 
     /// True when git exits 0.
