@@ -20,7 +20,7 @@ fn sgr(fg: Color, m: Modifier) -> String {
         Color::Yellow => "33",
         Color::Blue => "34",
         Color::Cyan => "36",
-        Color::DarkGray => "90",
+        Color::Indexed(238) => "38;5;238",
         _ => "39",
     });
     format!("\x1b[0;{}m", codes.join(";"))

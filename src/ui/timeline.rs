@@ -8,6 +8,9 @@ use ratatui::style::{Color, Modifier, Style};
 /// Branch names are cut to this width (with an ellipsis on the left).
 pub const MAX_BRANCH: usize = 18;
 
+/// Darker than dimmed text, so the restack line recedes behind the commits.
+pub const LINE_GRAY: Color = Color::Indexed(238);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Cursor {
     pub row: usize,
@@ -99,7 +102,7 @@ pub fn render(view: &View, cursor: Option<Cursor>, area: Rect, buf: &mut Buffer)
         let select = Style::new().add_modifier(Modifier::REVERSED);
         if row.kind == Kind::RestackLine {
             let line = format!("── needs restack {}", "─".repeat(area.width as usize));
-            buf.set_stringn(area.x, y, line, area.width as usize, Style::new().fg(Color::DarkGray));
+            buf.set_stringn(area.x, y, line, area.width as usize, Style::new().fg(LINE_GRAY));
             continue;
         }
 
