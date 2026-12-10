@@ -1,0 +1,148 @@
+# How `gh stack` works (and how tt uses it)
+
+Findings from reading the source of `github/gh-stack` and from experiments
+against a scratch repository. Checked with **gh-stack v0.3.0**, gh 2.70.0,
+git 2.54. Everything here is an implementation detail of a tool in preview:
+re-check after a `gh stack` upgrade.
+
+Each claim is marked **[src]** (read in source), **[exp]** (observed in an
+experiment) or both.
+
+## 1. Local files
+
+All in git's common directory (`git rev-parse --git-common-dir`). [src]
+
+| File | Purpose |
+|---|---|
+| `gh-stack` | The catalog: every locally tracked stack. JSON. |
+| `gh-stack.lock` | Lock held only while the catalog is written. |
+| `gh-stack-operation.lock` | Lock held for the whole of a mutating command. |
+| `gh-stack-modify-state` | Recovery state of `gh stack modify`. |
+| `gh-stack-rebase-state` | Recovery state of `gh stack rebase`. |
+| `gh-stack-migration` | Present during a schema migration. |
+
+Git config keys: `gh-stack.remote`, `gh-stack.rerere-declined`. `init`
+offers to enable `rerere` (a prompt, once, in interactive terminals). [src]
+
+### Catalog format [src][exp]
+
+```json
+{
+  "schemaVersion": 1,
+  "repository": "github.com:owner/repo",
+  "stacks": [
+    {
+      "id": "4936227",            // GitHub stack id; absent until submitted
+      "number": 4,                // GitHub stack number; absent until submitted
+      "trunk": { "branch": "main", "head": "<sha>" },
+      "branches": [               // bottom → top
+        {
+          "branch": "feature-1",
+          "head": "<sha>",        // branch tip at last submit/sync; absent after init
+          "base": "<sha>",        // see below
+          "pullRequest": {        // absent until a PR is known
+            "number": 1, "id": "PR_…", "url": "https://…",
+            "merged": true, "mergedHead": "<sha>"   // only once merged
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+- **`base`** is the tip of the branch below (or trunk) that this branch was
+  last stacked on. gh uses it as the cutoff for "commits unique to this
+  branch". `init` and `add` set it to `merge-base(branch, parent)`.
+- gh only advances `base` to the parent's current tip when the branch
+  actually contains that tip, so an amended parent does not corrupt it.
+- Trunk is a **local branch name**. A trunk branch may be shared by several
+  stacks; any other branch may be in only one stack.
+- Merged branches stay in the list, flagged `pullRequest.merged`.
+- A file with a `schemaVersion` above 1 is refused by gh.
+- Writes are atomic (temp file + rename) and guarded by a checksum taken at
+  load time: gh refuses to save if the file changed underneath it. Reading
+  needs no lock.
+
+## 2. What the commands do
+
+| Command | Catalog | Git | GitHub |
+|---|---|---|---|
+| `init [--base T] b1 b2 …` | Adds a stack. Existing branches are adopted, missing ones created. Finds open PRs for adopted branches. Fails if any branch is already in a stack. | **Checks out the top branch.** | — |
+| `add b` | Appends `b` (existing branches are adopted). Only allowed while on the top branch. | **Checks out `b`.** | — |
+| `view --json` | Read only. | — | Reads PR state. |
+| `submit [--auto]` | Refreshes `head`, `base`, PR refs, `id`, `number`. | Force-pushes (with lease) all unmerged branches, atomically. Keeps the checked-out branch. | Creates missing PRs, fixes PR base branches, creates the stack or appends to it. |
+| `push` | — | Pushes only. | — |
+| `unstack [N] [--local]` | Removes the stack. | — | Deletes stack `N` unless `--local`. PRs stay open. |
+| `link b1 b2 …` | **Not touched.** | Pushes **without force**. | Creates PRs, fixes bases, creates or appends to a stack. |
+| `rebase`, `sync`, `modify` | Rewrite it. | Rebase and move branches. | `sync` also pushes. |
+
+Details that matter:
+
+- `submit` without `--auto` opens a full-screen editor for PR titles and
+  bodies when there are branches without a PR. With `--auto`, new PRs are
+  drafts with generated titles. [src][exp]
+- `submit` and `unstack` (without a number) need the **current branch to be
+  in the gh stack**; otherwise they fail with "not part of a stack". [exp]
+- `view --json` reports the *stored* `head` and `base`, which can be stale.
+  Only `needsRebase` is computed live (parent tip is not an ancestor). [exp]
+- `link` is the stateless entry point for other tools, but it cannot
+  force-push, so it fails after any rebase. Not usable for tt. [src]
+
+## 3. GitHub-side rules
+
+- A stack needs at least two PRs, and each PR's base must be the head branch
+  of the PR below it. [src]
+- **A stack on GitHub can only be appended to at the top.** There is no API
+  for inserting, reordering or removing. The only way is to delete the
+  stack and create a new one (new stack number; PRs are kept). `gh stack
+  modify` does exactly that. [src][exp]
+- A PR's base cannot be edited while it is in a stack; unstack first. [src]
+- **Indirect merge hazard.** If a push makes a PR's *base* branch contain the
+  PR's *head*, GitHub marks that PR as merged, permanently. This happens
+  when two branches swap places and the old bases are still set. [exp: PR
+  was closed as MERGED and gh created a replacement PR]. It is avoided by
+  retargeting such PRs to trunk *before* pushing [exp]. gh does this itself
+  only inside `modify`.
+- `gh pr edit --base` fails on gh 2.70 with a "Projects (classic)" GraphQL
+  error. `gh api -X PATCH repos/{owner}/{repo}/pulls/N -f base=…` works. [exp]
+- When the bottom PR is merged, GitHub rebases and retargets the remaining
+  PRs **on the server**, so local branches diverge from their upstreams.
+  `gh stack sync` reconciles that. [docs, not tested]
+
+## 4. What tt can do without writing the catalog
+
+The key observation: **gh repairs its own `head`/`base` values**, so plain-git
+history rewriting needs no catalog update. [exp: amended the bottom branch,
+restacked with `git rebase --update-refs`, then `gh stack submit` pushed all
+branches, reported the PRs up to date, and rewrote the bases itself.]
+
+So tt never writes `.git/gh-stack`. It reads it, and changes it only by
+running gh commands. With `T` = tt's branch list and `G` = the unmerged
+branches of the gh stack that shares branches with `T`:
+
+| Situation | Commands | Verified |
+|---|---|---|
+| `G` does not exist | `gh stack init --base <trunk> T…`, restore checkout, `gh stack submit` | [exp] |
+| `G == T` (restack, moved commits, shifted labels) | `gh stack submit` | [exp] |
+| `T` is `G` plus branches on top | check out top of `G`, `gh stack add b` for each, restore checkout, `gh stack submit` (appends to the same GitHub stack) | [exp] |
+| Anything else (insert, reorder, remove, rename) | 1. `gh stack unstack <number>` (or, if `G` was never submitted, `gh stack unstack` from a branch of `G`) 2. retarget to trunk every open PR whose base is not the branch below it in `T` 3. `gh stack init --base <trunk> T…`, restore checkout 4. `gh stack submit` | insert [exp], reorder [exp]; never-submitted `G`, remove and rename not tested |
+
+Consequences for tt:
+
+- The current branch must be in the stack when `submit` runs, and `init` /
+  `add` move the checkout, so tt restores the original branch afterwards.
+  The paths that use `init` or `add` therefore need a clean working tree.
+- The last path replaces the stack on GitHub (new stack number). tt asks
+  for confirmation first.
+- A branch with a PR must not be empty and must not be pushed while its
+  base contains it: tt refuses to submit a stack with an empty branch.
+- tt cannot see a stack on GitHub that is not in the local catalog. After
+  cloning, run `gh stack checkout <pr>` once.
+
+## 5. Not covered
+
+Not tested: merging (and the server-side rebase that follows), merge queues,
+`gh stack sync` with diverged stacks, retargeted stacks, worktrees, forks
+and multiple remotes, repositories where stacked PRs are not enabled
+(`submit` then offers plain PRs).

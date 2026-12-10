@@ -1,0 +1,301 @@
+# tt — design
+
+`tt` is a terminal UI for git that visualizes a stack of PR branches and helps
+with the stack operations that are fiddly to do by hand.
+
+It is a **visualizer first** and an operation helper second. Commits, conflict
+resolution and everyday git work happen in another terminal with plain git; `tt`
+notices and redraws.
+
+## 1. Commands
+
+| Command | Behavior |
+|---|---|
+| `tt` | Print the current stack (same rendering as the timeline) and exit. |
+| `tt e` / `tt edit` | Full TUI: explore and modify the stack. |
+| `tt m` / `tt move` | Timeline with a branch-only cursor; Enter checks out that branch and exits. |
+
+"Current stack" is the stack containing the checked-out branch. One stack is
+shown at a time. Stacks are strictly linear.
+
+## 2. Technology
+
+- **Rust**, single binary, fast startup (matters for bare `tt`).
+- **ratatui + crossterm** for the TUI.
+- **git CLI via `std::process`** for everything. No libgit2/gix: their rebase
+  support is weak, and the CLI gives exact git semantics (hooks, config,
+  `rebase --update-refs` style todo files).
+- **serde / serde_json** for state files, **similar** for intra-line diffs,
+  **anyhow** for errors. `tempfile` as a dev-dependency.
+- No clap (three subcommands), no syntax highlighter, no fs-watcher, no
+  external diff tools.
+
+TypeScript (Ink / OpenTUI) was considered. It would work, but needs a Node or
+Bun runtime, starts slower, and its TUI libraries are less mature for
+overlapping, precisely laid-out widgets than ratatui.
+
+## 3. Stack model
+
+```
+Stack  { trunk: String, branches: Vec<Branch> }      // bottom → top
+Branch { name: String, base: String /* sha */ }
+```
+
+`base` is the commit the branch was last stacked on (the tip of the branch
+below, or of trunk, at that time). It is the key to everything:
+
+- **Commits of a branch** are `base..branch`. This stays correct after the
+  branch below is amended or rewritten, when ancestry alone would show
+  duplicates.
+- **Needs restack** ⇔ `base != tip(branch below)`.
+- **Restack** is `rebase --onto tip(below) base branch`. This also handles
+  a squash-merged, removed branch below.
+
+A branch may be empty (`base == tip`); it renders as a label-only row.
+
+### Trunk
+
+Trunk is a **local branch**, as in `gh stack`: `git config tt.trunk` if set,
+else the trunk of the imported forge stack, else the branch `origin/HEAD`
+points at (e.g. `main`), else `main`, else `master`. Fetch (§7)
+fast-forwards it, so restacking onto trunk picks up remote changes.
+
+### Reconcile (runs on every load and refresh)
+
+For each branch, bottom to top:
+
+1. Local ref missing → drop the branch from the stack.
+2. `tip(below)` is an ancestor of the branch → `base = tip(below)`. This
+   absorbs rebases done outside `tt`.
+3. Stored `base` is not an ancestor of the branch (history rewritten
+   outside) → `base = merge-base --fork-point`, falling back to `merge-base`.
+
+Reconcile is pure with respect to git: it only rewrites `tt` state.
+
+### Gone branches
+
+A branch whose upstream is gone (`[gone]` after `git fetch --prune`) gets a
+marker. A key removes it from the stack and deletes the local branch; the
+branches above then show "needs restack" and restack cleanly because their
+`base` still points at the removed branch's old tip.
+
+## 4. State and the forge boundary
+
+`tt` owns its state. Files live in `$(git rev-parse --git-common-dir)/tt/`:
+
+| File | Content |
+|---|---|
+| `state.json` | `{ version, stacks: [Stack] }` |
+| `undo.json` | Snapshot taken before the last operation (§7). |
+| `op.json` | Present only while a `tt`-initiated rebase is unfinished (§7). |
+
+Everything forge-specific sits behind one trait in `src/forge/`:
+
+```rust
+trait Forge {
+    /// The forge's stack containing `branch`, if any. Read-only.
+    fn import(&self, branch: &str) -> Result<Option<Stack>>;
+    /// Commands that publish `stack`, for display and confirmation.
+    fn plan_submit(&self, stack: &Stack) -> Result<SubmitPlan>;
+    /// Run the plan with the terminal handed over to the forge tool.
+    fn submit(&self, plan: &SubmitPlan) -> Result<()>;
+}
+```
+
+The rest of the code never mentions GitHub. The only implementation is
+`forge/github.rs`, built on `gh stack`. How `gh stack` behaves, and the
+experiments behind the choices below, are in `docs/gh-stack.md`.
+
+**tt never writes `.git/gh-stack`.** It reads the file and changes it only
+by running `gh stack` commands.
+
+- **import** reads `.git/gh-stack`: trunk, unmerged branches in order, and
+  each branch's `base`. It refuses an unknown `schemaVersion`.
+- **plan_submit** compares tt's branch list `T` with the gh stack `G` and
+  picks one of four command sequences (`docs/gh-stack.md` §4):
+  1. no `G`: `gh stack init`, then `gh stack submit`;
+  2. `G == T`: `gh stack submit` (history rewrites need nothing more,
+     because gh repairs its own base shas);
+  3. `T` extends `G` at the top: `gh stack add` for each new branch, then
+     `gh stack submit`;
+  4. otherwise: `gh stack unstack`, retarget affected PRs to trunk,
+     `gh stack init`, `gh stack submit`. This replaces the stack on GitHub,
+     so it needs confirmation.
+- **submit** suspends the TUI, runs the commands with inherited stdio (gh
+  shows its own PR editor), restores the checked-out branch, resumes.
+
+Submit preconditions: the stack is fully restacked, no branch is empty, the
+current branch is in the stack, and for sequences 1, 3 and 4 the working
+tree is clean (gh moves the checkout).
+
+When the forge's stack differs from tt's (e.g. after `gh stack sync` pulled
+in new branches), the timeline header says so, and a key replaces tt's stack
+with a fresh import.
+
+### Where a stack comes from
+
+When `state.json` has no stack containing the current branch:
+
+1. `Forge::import`, if it returns one.
+2. Otherwise infer from history: local branches that are ancestors of the
+   current branch and not ancestors of trunk, plus descendants of the current
+   branch if they form a single chain. Order by ancestry.
+3. Otherwise there is no stack: `tt` says so; in `tt e` the user can start
+   one by adding branches.
+
+After that, `state.json` is the source of truth until the user re-imports.
+
+## 5. Timeline view
+
+Top of the stack is at the top of the screen, trunk at the bottom.
+
+```
+ BRANCH            COMMIT
+                   ○ working copy     3 files
+                   ● staged           1 file
+ …ture/login-3 ↑2  a1b2c3d Add login form validation
+                   d4e5f6a Wire up form
+ …ture/login-2 ⟳   0a9b8c7 Add session store
+ …ture/login-1 ✗   1122334 Add user model
+ main              99aabbc (trunk)
+```
+
+- One row per commit. A branch label sits on the row of its tip commit.
+- The **working copy** and **staged** rows appear directly above the `HEAD`
+  commit, wherever that is in the stack, and only when non-empty.
+- The branch column has a fixed maximum width; long names are truncated with
+  an ellipsis **on the left**. The selected branch is drawn in full,
+  overlapping the commit column, without shifting any layout.
+- Markers next to a branch: `⟳` needs restack, `↑n ↓n` ahead/behind upstream,
+  `⇅` diverged (needs force push), `✗` upstream gone, none for unpushed.
+- The cursor is on one cell: a branch label or a commit.
+
+### Rebase in progress
+
+When `.git/rebase-merge/` exists (whoever started the rebase), the timeline
+shows the rebase instead of branch tips: commits already applied (from
+`done`), the **stopped** commit highlighted with its conflicted files, and
+the upcoming queue (from `git-rebase-todo`), with `update-ref` lines drawn as
+branch labels. Every commit is explorable. All mutating keys are disabled;
+the user resolves and continues in another terminal, and `tt` follows.
+
+### Refresh
+
+Poll once a second: a cheap fingerprint (`HEAD`, `for-each-ref`, `git status
+--porcelain=v2`, presence of `rebase-merge`) and a full reload only when it
+changes. `r` forces a reload.
+
+## 6. Commit explorer
+
+Enter on a commit, the working copy row or the staged row opens the explorer;
+`q`/`Esc` closes it.
+
+```
+┌ timeline (small, ~7 rows, selection centered) ─────────────┐
+├ files ───────────┬ diff ───────────────────────────────────┤
+│ src/             │ @@ -10,6 +10,7 @@                       │
+│   auth.rs    M   │  unchanged                              │
+│   main.rs    M   │ -old line                               │
+│ README.md    A   │ +new line                               │
+└──────────────────┴─────────────────────────────────────────┘
+```
+
+- The file tree shows only files changed in that commit.
+- The diff comes from git (`git show` / `git diff` / `git diff --cached`),
+  parsed from unified format. Rendering is built in.
+- Added lines have a dark green background, with the changed part of the
+  line in brighter green; removed lines the same in red. Intra-line spans
+  come from pairing adjacent removed/added lines and diffing them with
+  `similar`.
+- On the working copy and staged rows, `s` stages or unstages the selected
+  **file** (`git add` / `git restore --staged`) or the selected **hunk**
+  (`git apply --cached [-R]` with a one-hunk patch).
+
+## 7. Operations
+
+Operations run immediately; there is no pending plan.
+
+**Preconditions.** History-rewriting operations need a clean working tree and
+no rebase in progress. Everything except restack also needs the stack to be
+fully restacked. Otherwise the key shows a one-line reason.
+
+**One engine.** Each rewriting operation is a pure function from
+`(Stack, Op)` to a rebase todo for the affected range: `pick`, `squash`,
+`reword` and `drop` lines plus an `update-ref refs/heads/<branch>` after each
+branch's last commit. `tt` then runs a single
+
+```
+GIT_SEQUENCE_EDITOR="cp <todo>" git rebase -i --onto <base> <base> <top-branch>
+```
+
+and checks the original branch out again. Because the todo may pick arbitrary
+commits, restacking diverged branches uses exactly the same path.
+
+| Operation | Effect |
+|---|---|
+| Restack | Todo of every branch's `base..tip` from the lowest stale branch up. |
+| Move commit up/down | Swap with its neighbor. If the neighbor is a branch boundary, the commit changes branch: that is a plain `update-ref` of the label, no rebase. |
+| Move branch up/down | Swap two adjacent branches, each with all its commits. |
+| Shift label up/down | Move only the label by one commit (`update-ref`). |
+| Squash | Into the commit below; git opens `$EDITOR` for the message. |
+| Reword | git opens `$EDITOR`. |
+| Drop | After confirmation. |
+| Add branch at commit | Creates a label there, splitting the containing branch. |
+| Add existing branch | Pick a local branch not in the stack; insert above the cursor (will usually show "needs restack"). |
+| Remove branch from stack | State only; the git branch is kept. |
+| Rename / delete branch | Only for branches without an upstream. |
+| Remove gone branch | See §3. |
+| Fetch | `git fetch --prune`, then fast-forward trunk (`git fetch <remote> <trunk>:<trunk>`, or `merge --ff-only` when trunk is checked out). |
+| Submit | Show the `Forge::plan_submit` commands, confirm, `Forge::submit`. |
+| Re-import | Replace tt's stack with `Forge::import`. |
+| Undo | Restore `undo.json`. |
+
+For squash and reword the TUI is suspended while git runs the editor.
+
+**Suggested branch name.** Stem = current branch name without a trailing
+`-<digits>`; suggestion = `<stem>-<n>` with the smallest unused `n ≥ 1`. The
+name is editable before confirming.
+
+**Undo.** Before each operation `tt` writes `undo.json`: every stack ref and
+its sha, the checked-out branch and the `Stack`. Undo restores the refs with
+`git update-ref`, checks the branch out, and restores the state. One level;
+the reflog covers the rest.
+
+**Rebase stops on a conflict.** `tt` writes `op.json` (original branch, state
+before and after) before starting and switches to the rebase view. When the
+rebase directory disappears: if the top branch moved, the new state is kept
+and the original branch is checked out; if it did not (aborted), the old
+state is restored. Then `op.json` is deleted.
+
+## 8. Keys (`tt e`)
+
+| Key | Timeline | Explorer |
+|---|---|---|
+| `j` `k` | Row down/up | Move within the focused pane |
+| `h` `l` | Branch column / commit column | Focus files / diff |
+| `Tab` | — | Cycle focus: timeline, files, diff |
+| `Enter` | Open explorer | — |
+| `q` `Esc` | Quit | Close explorer |
+| `J` `K` | Move selected commit or branch down/up | — |
+| `[` `]` | Shift selected branch label down/up | — |
+| `R` | Restack | — |
+| `s` | Squash commit into the one below | Stage/unstage file or hunk |
+| `w` | Reword | — |
+| `d` | Drop commit / remove branch from stack | — |
+| `D` | Delete unpushed branch or gone branch | — |
+| `b` | Add branch at commit | — |
+| `a` | Add existing branch to stack | — |
+| `n` | Rename unpushed branch | — |
+| `c` | Check out selected branch | — |
+| `f` | Fetch | — |
+| `S` | Submit | — |
+| `I` | Re-import stack from forge | — |
+| `u` | Undo | — |
+| `r` | Reload | Reload |
+| `?` | Help | Help |
+
+## 9. Out of scope
+
+See `FUTURE.md`. Notably: merge commits inside a stack (the stack is shown
+read-only with a warning), other worktrees, tree-shaped stacks, driving a
+stopped rebase from inside `tt`.

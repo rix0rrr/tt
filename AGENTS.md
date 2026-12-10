@@ -1,0 +1,72 @@
+# AGENTS.md
+
+`tt` is a Rust TUI for visualizing and manipulating stacks of git branches
+(stacked PRs).
+
+## Read first
+
+- `DESIGN.md` — what the tool does and why. The source of truth for behavior.
+- `PLAN.md` — milestones and source layout. Work on the first unticked item;
+  tick it when its tests pass.
+- `docs/gh-stack.md` — how `gh stack` behaves, verified by experiment. Read
+  it before changing `src/forge/`, and update it when you learn something
+  new about `gh stack`.
+- `FUTURE.md` — things deliberately left out. Do not implement them unless
+  the user asks.
+
+If the code and `DESIGN.md` disagree, ask the user, then fix whichever is
+wrong. A behavior change always updates `DESIGN.md` in the same commit.
+
+## Commands
+
+```
+cargo build
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+```
+
+All four must be clean before a commit.
+
+## Rules
+
+- **git is called only from `src/git.rs`**, by spawning the `git` CLI. No
+  libgit2, no gix.
+- **Nothing outside `src/forge/` knows about GitHub**, `gh`, or
+  `.git/gh-stack`. Talk to the `Forge` trait.
+- **Never write `.git/gh-stack` or any other `gh-stack*` file.** Read it;
+  change it only by running `gh stack` commands. If a workflow seems to
+  need a direct write, stop and ask the user.
+- **`tt` state lives in `<git-common-dir>/tt/`** and nowhere else. No config
+  files in the work tree, no git notes, no custom refs.
+- **Planning is pure.** `ops.rs` turns `(Stack, Op)` into a plan (rebase
+  todo, ref updates, new state) without touching git; a separate executor
+  runs it. Test the planning as plain functions.
+- **Every history-rewriting operation goes through the one executor**:
+  precondition check, undo snapshot, `op.json`, single rebase, return to the
+  original branch. Do not add a second code path that rewrites history.
+- **Never lose user work.** No `reset --hard`, `checkout -f`, `clean`,
+  `stash drop` or force-push outside the executor's undo path. Refuse an
+  operation rather than guess.
+- **`tt` only observes a rebase it did not finish.** It never runs
+  `rebase --continue/--skip/--abort` in v1.
+- Dependencies are listed in `DESIGN.md` §2. Ask before adding one.
+
+## Testing
+
+- Integration tests build real repositories in temp directories with the
+  helper in `tests/common.rs`. Do not mock git.
+- Tests must not depend on the user's git config: the helper sets
+  `user.name`, `user.email`, `init.defaultBranch` and
+  `GIT_CONFIG_GLOBAL=/dev/null`.
+- UI tests render to ratatui's `TestBackend` and assert on the buffer text.
+- Tests never call `gh` or the network. Experiments against GitHub are
+  manual, use a scratch repository, and clean up after themselves. `forge/github.rs` is tested against
+  fixture files.
+
+## Style
+
+- Timeline orientation: top of stack at the top, trunk at the bottom. In
+  data structures `branches` is ordered bottom → top.
+- Keys are vim-style and listed in `DESIGN.md` §8; add new ones there.
+- Errors shown to the user are one line and say what to do next.

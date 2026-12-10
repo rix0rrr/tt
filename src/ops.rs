@@ -1,0 +1,575 @@
+//! Stack operations: pure planning (`plan`) and the one executor (`execute`).
+
+use crate::git::Git;
+use crate::state::{self, Branch, PendingOp, Stack, Undo};
+use anyhow::{Context, Result, bail};
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct LBranch {
+    pub name: String,
+    pub base: String,
+    pub tip: String,
+    /// Commits `base..tip`, bottom to top.
+    pub commits: Vec<String>,
+}
+
+/// The stack as it is in git right now.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Layout {
+    /// Tip of trunk.
+    pub onto: String,
+    pub branches: Vec<LBranch>,
+}
+
+impl Layout {
+    /// Lowest branch that does not sit on the tip of the one below it.
+    pub fn first_stale(&self) -> Option<usize> {
+        let mut below = &self.onto;
+        for (i, b) in self.branches.iter().enumerate() {
+            if &b.base != below {
+                return Some(i);
+            }
+            below = &b.tip;
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    Restack,
+    MoveCommit { sha: String, up: bool },
+    MoveBranch { name: String, up: bool },
+    ShiftLabel { name: String, up: bool },
+    Squash { sha: String },
+    Reword { sha: String },
+    Drop { sha: String },
+    AddBranch { sha: String, name: String },
+    /// Put an existing branch into the stack at index `at`.
+    AddExisting { name: String, at: usize },
+    /// Take a branch out of the stack; the branch above absorbs its commits.
+    Remove { name: String },
+    /// Delete the git branch; the branch above absorbs its commits.
+    Delete { name: String },
+    /// Delete a branch that was merged upstream; restack will drop its commits.
+    DeleteGone { name: String },
+    Rename { name: String, to: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RebasePlan {
+    pub onto: String,
+    /// The branch git rebases; all others move through `update-ref` lines.
+    pub branch: String,
+    pub todo: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Plan {
+    /// Branch and its new sha; None deletes the branch.
+    pub refs: Vec<(String, Option<String>)>,
+    pub rename: Option<(String, String)>,
+    pub rebase: Option<RebasePlan>,
+    /// State once the plan has run. An empty base is filled in by reconcile.
+    pub stack: Stack,
+    /// git will open the user's editor.
+    pub interactive: bool,
+}
+
+/// Branch name and its (todo command, sha) lines, bottom to top.
+type Seq = Vec<(String, Vec<(&'static str, String)>)>;
+
+fn find(seq: &Seq, sha: &str) -> Result<(usize, usize)> {
+    seq.iter()
+        .enumerate()
+        .find_map(|(bi, (_, cs))| cs.iter().position(|(_, s)| s == sha).map(|ci| (bi, ci)))
+        .context("that commit is not in the stack")
+}
+
+fn branch_index(seq: &Seq, name: &str) -> Result<usize> {
+    seq.iter().position(|(n, _)| n == name).context("that branch is not in the stack")
+}
+
+/// Turn the wanted sequence into ref updates (same commits, labels moved) or one rebase.
+fn emit(stack: &Stack, layout: &Layout, new: Seq, interactive: bool) -> Plan {
+    let old_flat: Vec<&String> = layout.branches.iter().flat_map(|b| &b.commits).collect();
+    let new_flat: Vec<&String> = new.iter().flat_map(|(_, cs)| cs.iter().map(|(_, s)| s)).collect();
+    let special = new.iter().any(|(_, cs)| cs.iter().any(|(c, _)| *c != "pick"));
+    let old_tip = |name: &str| layout.branches.iter().find(|b| b.name == name).map(|b| b.tip.clone());
+    let mut plan = Plan { stack: Stack { trunk: stack.trunk.clone(), branches: vec![] }, interactive, ..Default::default() };
+
+    if old_flat == new_flat && !special {
+        let mut below = layout.onto.clone();
+        for (name, cs) in &new {
+            let tip = cs.last().map(|(_, s)| s.clone()).unwrap_or(below.clone());
+            if old_tip(name).as_ref() != Some(&tip) {
+                plan.refs.push((name.clone(), Some(tip.clone())));
+            }
+            plan.stack.branches.push(Branch { name: name.clone(), base: below });
+            below = tip;
+        }
+        return plan;
+    }
+
+    // Everything below the first changed branch stays as it is.
+    let unchanged = |i: usize| {
+        layout.branches.get(i).is_some_and(|o| {
+            o.name == new[i].0 && new[i].1.iter().all(|(c, _)| *c == "pick") && new[i].1.iter().map(|(_, s)| s).eq(o.commits.iter())
+        })
+    };
+    let first = (0..new.len()).find(|&i| !unchanged(i)).unwrap_or(0);
+    let onto = if first == 0 { layout.onto.clone() } else { layout.branches[first - 1].tip.clone() };
+    let mut todo = String::new();
+    for (i, (name, cs)) in new.iter().enumerate() {
+        if i < first {
+            plan.stack.branches.push(stack.branches[i].clone());
+            continue;
+        }
+        plan.stack.branches.push(Branch { name: name.clone(), base: String::new() });
+        for (cmd, sha) in cs {
+            todo += &format!("{cmd} {sha}\n");
+        }
+        if i + 1 < new.len() {
+            todo += &format!("update-ref refs/heads/{name}\n");
+        }
+    }
+    if new[first..].iter().all(|(_, cs)| cs.is_empty()) {
+        // Nothing left to replay: the branches simply collapse onto `onto`.
+        plan.refs = new[first..].iter().map(|(n, _)| (n.clone(), Some(onto.clone()))).collect();
+        return plan;
+    }
+    plan.rebase = Some(RebasePlan { onto, branch: new.last().unwrap().0.clone(), todo });
+    plan
+}
+
+pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
+    let mut seq: Seq =
+        layout.branches.iter().map(|b| (b.name.clone(), b.commits.iter().map(|c| ("pick", c.clone())).collect())).collect();
+    let n = seq.len();
+    let state_only = |f: &dyn Fn(&mut Stack) -> Result<()>| -> Result<Plan> {
+        let mut s = stack.clone();
+        f(&mut s)?;
+        Ok(Plan { stack: s, ..Default::default() })
+    };
+    // Hand the removed branch's commits to the branch above it.
+    let absorb = |s: &mut Stack, name: &str| -> Result<()> {
+        let i = s.index_of(name).context("that branch is not in the stack")?;
+        let removed = s.branches.remove(i);
+        if let Some(above) = s.branches.get_mut(i) {
+            above.base = removed.base;
+        }
+        Ok(())
+    };
+
+    match op {
+        Op::AddExisting { name, at } => {
+            return state_only(&|s| {
+                if s.index_of(name).is_some() || name == &s.trunk {
+                    bail!("{name} is already in the stack");
+                }
+                s.branches.insert((*at).min(s.branches.len()), Branch { name: name.clone(), base: String::new() });
+                Ok(())
+            });
+        }
+        Op::Remove { name } => return state_only(&|s| absorb(s, name)),
+        Op::Delete { name } => {
+            let mut p = state_only(&|s| absorb(s, name))?;
+            p.refs.push((name.clone(), None));
+            return Ok(p);
+        }
+        Op::DeleteGone { name } => {
+            let mut p = state_only(&|s| {
+                s.branches.retain(|b| &b.name != name);
+                Ok(())
+            })?;
+            p.refs.push((name.clone(), None));
+            return Ok(p);
+        }
+        Op::Rename { name, to } => {
+            let mut p = state_only(&|s| {
+                let i = s.index_of(name).context("that branch is not in the stack")?;
+                s.branches[i].name = to.clone();
+                Ok(())
+            })?;
+            p.rename = Some((name.clone(), to.clone()));
+            return Ok(p);
+        }
+        Op::Restack => {
+            let first = layout.first_stale().context("nothing to restack")?;
+            // Replay each branch's own commits; stale history below them is left behind.
+            let unchanged = seq[..first].to_vec();
+            let mut p = emit(stack, &Layout { onto: layout.onto.clone(), branches: layout.branches[..first].to_vec() }, unchanged, false);
+            let onto = if first == 0 { layout.onto.clone() } else { layout.branches[first - 1].tip.clone() };
+            let mut todo = String::new();
+            for (i, (name, cs)) in seq.iter().enumerate().skip(first) {
+                p.stack.branches.push(Branch { name: name.clone(), base: String::new() });
+                cs.iter().for_each(|(_, sha)| todo += &format!("pick {sha}\n"));
+                if i + 1 < n {
+                    todo += &format!("update-ref refs/heads/{name}\n");
+                }
+            }
+            if todo.lines().any(|l| l.starts_with("pick")) {
+                p.rebase = Some(RebasePlan { onto, branch: seq[n - 1].0.clone(), todo });
+            } else {
+                p.refs = seq[first..].iter().map(|(name, _)| (name.clone(), Some(onto.clone()))).collect();
+            }
+            return Ok(p);
+        }
+        _ => {}
+    }
+
+    if layout.first_stale().is_some() {
+        bail!("restack first (R)");
+    }
+    let mut interactive = false;
+    match op {
+        Op::MoveCommit { sha, up } => {
+            let (bi, ci) = find(&seq, sha)?;
+            let len = seq[bi].1.len();
+            match *up {
+                true if ci + 1 < len => seq[bi].1.swap(ci, ci + 1),
+                true if bi + 1 < n => {
+                    let c = seq[bi].1.pop().unwrap();
+                    seq[bi + 1].1.insert(0, c);
+                }
+                true => bail!("already at the top"),
+                false if ci > 0 => seq[bi].1.swap(ci, ci - 1),
+                false if bi > 0 => {
+                    let c = seq[bi].1.remove(0);
+                    seq[bi - 1].1.push(c);
+                }
+                false => bail!("already at the bottom"),
+            }
+        }
+        Op::ShiftLabel { name, up } => {
+            let bi = branch_index(&seq, name)?;
+            if bi + 1 == n {
+                bail!("the top branch's label cannot move: commits would be left without a branch");
+            }
+            if *up {
+                if seq[bi + 1].1.is_empty() {
+                    bail!("no commit above to take");
+                }
+                let c = seq[bi + 1].1.remove(0);
+                seq[bi].1.push(c);
+            } else {
+                let c = seq[bi].1.pop().context("the branch has no commits to give")?;
+                seq[bi + 1].1.insert(0, c);
+            }
+        }
+        Op::MoveBranch { name, up } => {
+            let bi = branch_index(&seq, name)?;
+            match *up {
+                true if bi + 1 < n => seq.swap(bi, bi + 1),
+                true => bail!("already at the top"),
+                false if bi > 0 => seq.swap(bi, bi - 1),
+                false => bail!("already at the bottom"),
+            }
+        }
+        Op::Squash { sha } => {
+            let (bi, ci) = find(&seq, sha)?;
+            interactive = true;
+            if ci > 0 {
+                seq[bi].1[ci].0 = "squash";
+            } else {
+                // The commit below belongs to a lower branch: the result lands there.
+                let target = (0..bi).rev().find(|&j| !seq[j].1.is_empty()).context("there is no commit below to squash into")?;
+                let (_, sha) = seq[bi].1.remove(0);
+                seq[target].1.push(("squash", sha));
+            }
+        }
+        Op::Reword { sha } => {
+            let (bi, ci) = find(&seq, sha)?;
+            seq[bi].1[ci].0 = "reword";
+            interactive = true;
+        }
+        Op::Drop { sha } => {
+            let (bi, ci) = find(&seq, sha)?;
+            seq[bi].1.remove(ci);
+        }
+        Op::AddBranch { sha, name } => {
+            if stack.index_of(name).is_some() || name == &stack.trunk {
+                bail!("{name} is already in the stack");
+            }
+            let (bi, ci) = find(&seq, sha)?;
+            if ci + 1 == seq[bi].1.len() {
+                bail!("that commit already carries the branch {}", seq[bi].0);
+            }
+            let lower: Vec<_> = seq[bi].1.drain(..=ci).collect();
+            seq.insert(bi, (name.clone(), lower));
+        }
+        _ => unreachable!(),
+    }
+    Ok(emit(stack, layout, seq, interactive))
+}
+
+/// `<stem>-<n>` with the smallest free n, where stem is `current` without a trailing counter.
+pub fn suggest_name(current: &str, existing: &[String]) -> String {
+    let stem = match current.rsplit_once('-') {
+        Some((s, digits)) if !s.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => s,
+        _ => current,
+    };
+    (1..).map(|n| format!("{stem}-{n}")).find(|c| !existing.contains(c)).unwrap()
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Done,
+    /// git stopped (conflict); the user finishes the rebase elsewhere.
+    RebaseStopped,
+}
+
+/// Run a plan. `prev` is the stack before the operation.
+pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
+    if git.rebase_dir().is_some() {
+        bail!("a rebase is in progress; finish it first");
+    }
+    let current = git.current_branch();
+    let is_current = |name: &String| current.as_ref() == Some(name);
+    if plan.refs.iter().any(|(n, sha)| sha.is_none() && is_current(n)) {
+        bail!("check out another branch before deleting this one");
+    }
+    let moves_current = plan.refs.iter().any(|(n, _)| is_current(n));
+    if (plan.rebase.is_some() || moves_current) && !git.is_clean() {
+        bail!("commit or stash your changes first");
+    }
+    if let Some((_, to)) = &plan.rename {
+        if !git.ok(&["check-ref-format", "--branch", to]) || git.branch_tip(to).is_some() {
+            bail!("{to} is not a free, valid branch name");
+        }
+    }
+    for (name, sha) in &plan.refs {
+        if sha.is_some() && !git.ok(&["check-ref-format", "--branch", name]) {
+            bail!("{name} is not a valid branch name");
+        }
+        if sha.is_some() && prev.index_of(name).is_none() && git.branch_tip(name).is_some() {
+            bail!("a branch named {name} already exists");
+        }
+    }
+
+    // Snapshot every branch this plan can touch.
+    let mut names = prev.names();
+    names.extend(plan.stack.names());
+    names.extend(plan.refs.iter().map(|(n, _)| n.clone()));
+    names.extend(plan.rename.iter().flat_map(|(a, b)| [a.clone(), b.clone()]));
+    names.sort();
+    names.dedup();
+    let refs = names.into_iter().map(|n| (git.branch_tip(&n).unwrap_or_default(), n)).map(|(sha, n)| (n, sha)).collect();
+    state::save_json(git, "undo.json", &Undo { refs, head: current.clone(), stack: prev.clone() })?;
+
+    if moves_current {
+        git.run(&["checkout", "--quiet", "--detach"])?;
+    }
+    for (name, sha) in &plan.refs {
+        match sha {
+            Some(sha) => git.run(&["update-ref", &format!("refs/heads/{name}"), sha])?,
+            None => git.run(&["branch", "-D", name])?,
+        };
+    }
+    if let (true, Some(c)) = (moves_current, &current) {
+        git.run(&["checkout", "--quiet", c])?;
+    }
+    if let Some((from, to)) = &plan.rename {
+        git.run(&["branch", "-m", from, to])?;
+    }
+
+    let Some(rb) = &plan.rebase else {
+        state::save_stack(git, &plan.stack, prev)?;
+        return Ok(Outcome::Done);
+    };
+    let todo = git.common_dir()?.join("tt").join("todo");
+    std::fs::write(&todo, &rb.todo)?;
+    state::save_json(
+        git,
+        "op.json",
+        &PendingOp {
+            original_branch: current,
+            rebased_tip_before: git.branch_tip(&rb.branch).unwrap_or_default(),
+            rebased_branch: rb.branch.clone(),
+            prev: prev.clone(),
+            next: plan.stack.clone(),
+        },
+    )?;
+    // git appends the todo file's path to this command.
+    let editor = format!("cp '{}'", todo.display().to_string().replace('\'', r"'\''"));
+    let args = ["rebase", "-i", "--onto", &rb.onto, &rb.onto, &rb.branch];
+    let failure = if plan.interactive {
+        (!git.interactive(&args, &[("GIT_SEQUENCE_EDITOR", &editor)])?).then(|| "git rebase failed".to_string())
+    } else {
+        let (code, _, err) = git.raw(&args, &[("GIT_SEQUENCE_EDITOR", &editor), ("GIT_EDITOR", "true")])?;
+        (code != 0).then(|| err.lines().find(|l| l.starts_with("error") || l.starts_with("fatal")).unwrap_or("git rebase failed").to_string())
+    };
+    if git.rebase_dir().is_some() {
+        return Ok(Outcome::RebaseStopped);
+    }
+    finish_pending(git)?;
+    match failure {
+        Some(msg) => bail!(msg),
+        None => Ok(Outcome::Done),
+    }
+}
+
+/// Settle a tt-initiated rebase once git is done with it. Returns what happened.
+pub fn finish_pending(git: &Git) -> Result<Option<&'static str>> {
+    if git.rebase_dir().is_some() {
+        return Ok(None);
+    }
+    let Some(op) = state::load_json::<PendingOp>(git, "op.json")? else {
+        return Ok(None);
+    };
+    let aborted = git.branch_tip(&op.rebased_branch).unwrap_or_default() == op.rebased_tip_before;
+    if !aborted {
+        state::save_stack(git, &op.next, &op.prev)?;
+    }
+    if let Some(b) = &op.original_branch
+        && git.current_branch().as_ref() != Some(b)
+        && git.branch_tip(b).is_some()
+    {
+        git.run(&["checkout", "--quiet", b])?;
+    }
+    state::remove(git, "op.json");
+    Ok(Some(if aborted { "rebase aborted; nothing changed" } else { "rebase finished" }))
+}
+
+pub fn undo(git: &Git) -> Result<()> {
+    let u: Undo = state::load_json(git, "undo.json")?.context("nothing to undo")?;
+    if git.rebase_dir().is_some() {
+        bail!("a rebase is in progress; finish or abort it first");
+    }
+    if !git.is_clean() {
+        bail!("commit or stash your changes first");
+    }
+    git.run(&["checkout", "--quiet", "--detach"])?;
+    for (name, sha) in &u.refs {
+        if !sha.is_empty() {
+            git.run(&["update-ref", &format!("refs/heads/{name}"), sha])?;
+        } else if git.branch_tip(name).is_some() {
+            git.run(&["branch", "-D", name])?;
+        }
+    }
+    if let Some(h) = &u.head {
+        git.run(&["checkout", "--quiet", h])?;
+    }
+    let touched = Stack { trunk: String::new(), branches: u.refs.iter().map(|(n, _)| Branch { name: n.clone(), base: String::new() }).collect() };
+    state::save_stack(git, &u.stack, &touched)?;
+    state::remove(git, "undo.json");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// main(t) <- a: [a1 a2] <- b: [b1 b2]
+    fn fixture() -> (Stack, Layout) {
+        let b = |name: &str, base: &str, commits: &[&str]| LBranch {
+            name: name.into(),
+            base: base.into(),
+            tip: commits.last().unwrap_or(&base).to_string(),
+            commits: commits.iter().map(|s| s.to_string()).collect(),
+        };
+        let layout = Layout { onto: "t".into(), branches: vec![b("a", "t", &["a1", "a2"]), b("b", "a2", &["b1", "b2"])] };
+        let stack = Stack {
+            trunk: "main".into(),
+            branches: layout.branches.iter().map(|b| Branch { name: b.name.clone(), base: b.base.clone() }).collect(),
+        };
+        (stack, layout)
+    }
+    fn run(op: Op) -> Plan {
+        let (s, l) = fixture();
+        plan(&s, &l, &op).unwrap()
+    }
+    fn refs(p: &Plan) -> Vec<(&str, Option<&str>)> {
+        p.refs.iter().map(|(n, s)| (n.as_str(), s.as_deref())).collect()
+    }
+
+    #[test]
+    fn moving_a_commit_across_a_boundary_only_moves_the_label() {
+        let p = run(Op::MoveCommit { sha: "a2".into(), up: true });
+        assert_eq!(p.rebase, None);
+        assert_eq!(refs(&p), [("a", Some("a1"))]);
+        assert_eq!(p.stack.branches[1].base, "a1");
+
+        let p = run(Op::MoveCommit { sha: "b1".into(), up: false });
+        assert_eq!(refs(&p), [("a", Some("b1"))]);
+    }
+
+    #[test]
+    fn moving_a_commit_within_a_branch_rebases_from_that_branch() {
+        let p = run(Op::MoveCommit { sha: "b1".into(), up: true });
+        let rb = p.rebase.unwrap();
+        assert_eq!((rb.onto.as_str(), rb.branch.as_str()), ("a2", "b"));
+        assert_eq!(rb.todo, "pick b2\npick b1\n");
+        assert_eq!(p.stack.branches[0].base, "t");
+
+        let rb = run(Op::MoveCommit { sha: "a1".into(), up: true }).rebase.unwrap();
+        assert_eq!(rb.onto, "t");
+        assert_eq!(rb.todo, "pick a2\npick a1\nupdate-ref refs/heads/a\npick b1\npick b2\n");
+    }
+
+    #[test]
+    fn move_limits() {
+        let (s, l) = fixture();
+        assert!(plan(&s, &l, &Op::MoveCommit { sha: "b2".into(), up: true }).is_err());
+        assert!(plan(&s, &l, &Op::MoveCommit { sha: "a1".into(), up: false }).is_err());
+        assert!(plan(&s, &l, &Op::ShiftLabel { name: "b".into(), up: false }).is_err());
+    }
+
+    #[test]
+    fn moving_a_branch_swaps_it_with_its_commits() {
+        let p = run(Op::MoveBranch { name: "a".into(), up: true });
+        let rb = p.rebase.unwrap();
+        assert_eq!(rb.branch, "a");
+        assert_eq!(rb.todo, "pick b1\npick b2\nupdate-ref refs/heads/b\npick a1\npick a2\n");
+        assert_eq!(p.stack.names(), ["b", "a"]);
+    }
+
+    #[test]
+    fn squash_reword_drop() {
+        let rb = run(Op::Squash { sha: "b1".into() }).rebase.unwrap();
+        assert_eq!(rb.todo, "pick a1\npick a2\nsquash b1\nupdate-ref refs/heads/a\npick b2\n");
+        let p = run(Op::Reword { sha: "b2".into() });
+        assert!(p.interactive);
+        assert_eq!(p.rebase.unwrap().todo, "pick b1\nreword b2\n");
+        assert_eq!(run(Op::Drop { sha: "a2".into() }).rebase.unwrap().todo, "pick a1\nupdate-ref refs/heads/a\npick b1\npick b2\n");
+    }
+
+    #[test]
+    fn add_branch_splits_and_needs_no_rebase() {
+        let p = run(Op::AddBranch { sha: "b1".into(), name: "n".into() });
+        assert_eq!(p.rebase, None);
+        assert_eq!(refs(&p), [("n", Some("b1"))]);
+        assert_eq!(p.stack.names(), ["a", "n", "b"]);
+        assert_eq!(p.stack.branches[2].base, "b1");
+        let (s, l) = fixture();
+        assert!(plan(&s, &l, &Op::AddBranch { sha: "b2".into(), name: "n".into() }).is_err());
+    }
+
+    #[test]
+    fn restack_replays_only_each_branchs_own_commits() {
+        let (s, mut l) = fixture();
+        l.branches[0].tip = "a2x".into(); // `a` was amended; `b` still sits on a2
+        let p = plan(&s, &l, &Op::Restack).unwrap();
+        let rb = p.rebase.unwrap();
+        assert_eq!((rb.onto.as_str(), rb.todo.as_str()), ("a2x", "pick b1\npick b2\n"));
+        assert_eq!(p.stack.branches[0].base, "t");
+        assert!(plan(&s, &l, &Op::Drop { sha: "b1".into() }).is_err(), "other ops need a restacked stack");
+    }
+
+    #[test]
+    fn removal_variants() {
+        let p = run(Op::Remove { name: "a".into() });
+        assert_eq!((p.stack.names(), p.stack.branches[0].base.as_str(), p.refs.len()), (vec!["b".to_string()], "t", 0));
+        let p = run(Op::DeleteGone { name: "a".into() });
+        assert_eq!(p.stack.branches[0].base, "a2", "restack must drop a's commits");
+        assert_eq!(refs(&p), [("a", None)]);
+    }
+
+    #[test]
+    fn name_suggestion() {
+        let have = ["feat-1".to_string(), "feat-2".to_string()];
+        assert_eq!(suggest_name("feat", &have), "feat-3");
+        assert_eq!(suggest_name("feat-2", &have), "feat-3");
+        assert_eq!(suggest_name("x", &[]), "x-1");
+    }
+}
