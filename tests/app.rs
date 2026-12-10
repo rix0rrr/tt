@@ -290,3 +290,22 @@ fn operations_restack_on_their_own_only_when_they_have_to() {
     assert_eq!(r.subjects("main..c"), ["a2", "a", "b", "b2"]);
     assert!(!screen(&mut app).iter().any(|l| l.contains("needs restack")));
 }
+
+#[test]
+fn stack_commands_work_from_the_explorer() {
+    let r = stack3("a");
+    let mut app = app(&r, Mode::Edit);
+    r.commit("a2.txt", "x\n", "a2");
+    app.tick();
+    keys(&mut app, "l "); // explore the commit under the cursor
+    assert!(app.explorer.is_some());
+    keys(&mut app, "R");
+    assert_eq!(app.msg, "done (u to undo)");
+    assert!(app.explorer.is_none(), "back on the timeline, where the result shows");
+    assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
+
+    // Keys the explorer uses itself keep their meaning there: `d` pages, it does not drop.
+    keys(&mut app, " \td");
+    assert!(app.explorer.is_some());
+    assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
+}

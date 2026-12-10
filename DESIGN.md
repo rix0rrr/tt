@@ -450,7 +450,7 @@ again (best effort) and `op.json` is deleted.
 | `q` `Esc` | Quit | Close explorer |
 | `J` `K` | Move selected commit or branch down/up | — |
 | `[` `]` | Shift selected branch label down/up | — |
-| `R` | Restack | — |
+| `R` | Restack | Restack (closes the explorer) |
 | `s` | Squash commit into the one below | Stage/unstage file or hunk |
 | `w` | Reword | — |
 | `d` | Drop commit / remove branch from stack | — |
@@ -466,6 +466,11 @@ again (best effort) and `op.json` is deleted.
 | `u` | Undo | — |
 | `r` | Reload | Reload |
 | `?` | Help | Help |
+
+`R`, `S`, `E`, `f`, `u` and `I` act on the whole stack, so they also work
+while the explorer is open; it closes, because they change what is on
+display. Keys that act on the selected row do not work there: the timeline
+cursor is not visible.
 
 ## 9. Out of scope
 

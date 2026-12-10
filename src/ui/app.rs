@@ -83,7 +83,8 @@ const HELP: &[&str] = &[
     "I        drop unpublished structure changes",
     "r        reload          q Esc   quit / close",
     "",
-    "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage",
+    "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage.",
+    "          R S E f u I work there too, and close it.",
     "",
     "Column after the branch name, compared with the pushed copy:",
     "  ↑n  n commits not pushed yet     ↓n  n commits on the remote you lack",
@@ -748,6 +749,12 @@ impl App {
         }
         match c {
             'q' | '\x1b' => self.explorer = None,
+            // Commands for the whole stack work from here too. They change what
+            // is on display, so the explorer closes.
+            'R' | 'S' | 'E' | 'f' | 'u' | 'I' if self.mode == Mode::Edit => {
+                self.explorer = None;
+                self.try_or_msg(|app| app.timeline_key(c, screen));
+            }
             '?' => self.prompt = Some(Prompt::Help),
             'r' => self.reload(),
             _ => {
@@ -778,8 +785,8 @@ impl App {
         }
         let hints = match (self.mode, &self.explorer) {
             (Mode::Move, None) => "j/k select   Enter check out   Space explore   h/l branch/commit   ? help   q quit",
-            (_, Some(ex)) if ex.can_stage() => "Tab focus   j/k move   s stage/unstage   n/N hunk   q close   ? help",
-            (_, Some(_)) => "Tab focus   j/k move   n/N hunk   q close   ? help",
+            (_, Some(ex)) if ex.can_stage() => "Tab focus   j/k move   s stage/unstage   n/N hunk   R restack   q close   ? help",
+            (_, Some(_)) => "Tab focus   j/k move   n/N hunk   R restack   q close   ? help",
             _ => "j/k move   h/l branch/commit   Space explore   m check out   J/K move   R restack   ? help   q quit",
         };
         let (text, style) = if self.msg.is_empty() {
