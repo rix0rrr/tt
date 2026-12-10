@@ -409,6 +409,10 @@ full-screen view, lets git print its own progress and messages and ask its
 own questions, and comes back when git returns. If the command fails, or a
 rebase stops on a conflict, `tt` waits for Enter first, so that what git
 said can be read. `tt` does not capture or re-display git's output.
+In `tt m`, Enter is the last thing `tt` does, so it leaves the full-screen
+view for good before git runs and simply exits afterwards; what git printed
+stays on screen, followed by one line from `tt` if there is something to
+say.
 
 **Paths.** `tt` is often started in a subdirectory, where git reports its
 directory as `../../.git`. Every path `tt` hands to git is made absolute

@@ -30,6 +30,8 @@ pub trait Screen {
     fn resume(&mut self);
     /// While suspended: wait for Enter, so that what a command printed can be read.
     fn pause(&mut self) {}
+    /// Give the terminal back for good: tt is about to exit.
+    fn leave(&mut self) {}
 }
 
 enum Then {
@@ -726,15 +728,15 @@ impl App {
         if self.mode == Mode::Move && self.explorer.is_none() {
             match c {
                 '\n' => self.try_or_msg(|app| {
-                    let branch = app
-                        .row()
-                        .and_then(|r| r.label.as_ref())
-                        .filter(|_| app.cursor.on_branch)
-                        .map(|l| l.name.clone());
-                    app.checkout_selected(screen)?;
-                    // Stay only if a branch could not be reached, so the reason can be read.
-                    app.quit = branch.is_none() || app.view.head_branch == branch || app.view.rebase.is_some();
-                    Ok(())
+                    let row = app.row().context("nothing selected")?;
+                    if !(app.cursor.on_branch && row.label.is_some()) && row.sha().is_none() {
+                        bail!("select a branch or a commit");
+                    }
+                    // This is the last thing `tt m` does: let go of the screen
+                    // first, so git works in the plain terminal and tt just exits.
+                    screen.leave();
+                    app.quit = true;
+                    app.checkout_selected(screen)
                 }),
                 'j' | 'k' | 'g' | 'G' | 'h' | 'l' | ' ' | 'r' | '?' | 'q' | '\x1b' => self.try_or_msg(|app| app.timeline_key(c, screen)),
                 _ => {}
@@ -877,18 +879,30 @@ fn fingerprint(git: &Git) -> String {
     )
 }
 
-struct Terminal(ratatui::DefaultTerminal);
+/// The terminal, and whether the full-screen view was left for good.
+struct Terminal(ratatui::DefaultTerminal, bool);
 
 impl Screen for Terminal {
     fn suspend(&mut self) {
-        ratatui::restore();
+        if !self.1 {
+            ratatui::restore();
+        }
     }
     fn resume(&mut self) {
-        self.0 = ratatui::init();
+        if !self.1 {
+            self.0 = ratatui::init();
+        }
     }
     fn pause(&mut self) {
-        println!("\nPress Enter to return to tt.");
-        let _ = std::io::stdin().read_line(&mut String::new());
+        // Nothing to come back to: the output simply stays on screen.
+        if !self.1 {
+            println!("\nPress Enter to return to tt.");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+    }
+    fn leave(&mut self) {
+        self.suspend();
+        self.1 = true;
     }
 }
 
@@ -909,7 +923,7 @@ pub fn run(mut git: Git, forge: Box<dyn Forge>, mode: Mode) -> Result<()> {
             std::thread::sleep(Duration::from_secs(1));
         }
     });
-    let mut term = Terminal(ratatui::init());
+    let mut term = Terminal(ratatui::init(), false);
     let result = (|| -> Result<()> {
         while !app.quit {
             term.0.draw(|f| app.render(f.area(), f.buffer_mut()))?;
@@ -940,7 +954,7 @@ pub fn run(mut git: Git, forge: Box<dyn Forge>, mode: Mode) -> Result<()> {
         }
         Ok(())
     })();
-    ratatui::restore();
+    term.leave();
     // `tt m` exits right after acting: say what happened where it can be read.
     if mode == Mode::Move && !app.msg.is_empty() {
         eprintln!("tt: {}", app.msg);

@@ -175,6 +175,33 @@ fn move_mode_explores_with_space_and_checks_out_with_enter() {
     let mut same = App::new(r.git.clone(), Box::new(NoForge), Mode::Move);
     keys(&mut same, "\n");
     assert!(same.quit);
+
+    // The screen is let go of before git runs, and never taken back.
+    #[derive(Default)]
+    struct Recording(Vec<&'static str>);
+    impl Screen for Recording {
+        fn suspend(&mut self) {
+            self.0.push("suspend");
+        }
+        fn resume(&mut self) {
+            self.0.push("resume");
+        }
+        fn leave(&mut self) {
+            self.0.push("leave");
+        }
+    }
+    let mut screen_log = Recording::default();
+    let mut last = App::new(r.git.clone(), Box::new(NoForge), Mode::Move);
+    last.key('k', &mut screen_log);
+    last.key('\n', &mut screen_log);
+    assert_eq!(r.git.current_branch().unwrap(), "c");
+    assert_eq!(screen_log.0.first(), Some(&"leave"));
+
+    // Enter on a row that cannot be checked out keeps tt open.
+    r.write("c.txt", "dirty\n");
+    let mut stay = App::new(r.git.clone(), Box::new(NoForge), Mode::Move);
+    keys(&mut stay, "lk\n"); // the working copy row
+    assert!(!stay.quit, "{}", stay.msg);
 }
 
 #[test]
