@@ -1,7 +1,7 @@
 //! Stack operations: pure planning (`plan`) and the one executor (`execute`).
 
 use crate::forge::Forge;
-use crate::git::Git;
+use crate::git::{Git, read};
 use crate::state::{self, Branch, PendingOp, Stack, Undo};
 use anyhow::{Context, Result, bail};
 
@@ -425,6 +425,18 @@ pub enum Outcome {
 
 /// Run a plan. `prev` is the stack before the operation.
 pub fn execute(git: &Git, forge: &dyn Forge, prev: &Stack, plan: &Plan) -> Result<Outcome> {
+    execute_with_progress(git, forge, prev, plan, &mut |_, _| {})
+}
+
+/// As `execute`. While git rebases, `progress` is called with (steps done,
+/// steps in total) a few times a second.
+pub fn execute_with_progress(
+    git: &Git,
+    forge: &dyn Forge,
+    prev: &Stack,
+    plan: &Plan,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<Outcome> {
     if git.rebase_dir().is_some() {
         bail!("a rebase is in progress; finish it first");
     }
@@ -463,7 +475,7 @@ pub fn execute(git: &Git, forge: &dyn Forge, prev: &Stack, plan: &Plan) -> Resul
         }
         false => None,
     };
-    let result = apply(git, forge, prev, plan, current, moves_current, &stash);
+    let result = apply(git, forge, prev, plan, current, &stash, progress);
     // If it failed before the rebase took over, the stash is still ours to restore.
     if let (Err(_), Some(sha)) = (&result, &stash)
         && state::load_json::<PendingOp>(git, "op.json")?.is_none()
@@ -493,9 +505,10 @@ fn apply(
     prev: &Stack,
     plan: &Plan,
     current: Option<String>,
-    moves_current: bool,
     stash: &Option<String>,
+    progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Outcome> {
+    let moves_current = plan.refs.iter().any(|(n, _)| current.as_ref() == Some(n));
     // Snapshot every branch this plan can touch.
     let mut names = prev.names();
     names.extend(plan.stack.names());
@@ -574,7 +587,15 @@ fn apply(
     let failure = if plan.interactive {
         (!git.interactive(&args, &[("GIT_SEQUENCE_EDITOR", &editor)])?).then(|| "git rebase failed".to_string())
     } else {
-        let (code, _, err) = git.raw(&args, &[("GIT_SEQUENCE_EDITOR", &editor), ("GIT_EDITOR", "true")])?;
+        // git keeps its position in these two files while it works.
+        let dir = git.git_dir()?.join("rebase-merge");
+        let number = |file: &str| read(&dir.join(file)).and_then(|s| s.trim().parse::<usize>().ok());
+        let mut tick = || {
+            if let (Some(done), Some(total)) = (number("msgnum"), number("end")) {
+                progress(done, total);
+            }
+        };
+        let (code, err) = git.raw_watched(&args, &[("GIT_SEQUENCE_EDITOR", &editor), ("GIT_EDITOR", "true")], &mut tick)?;
         (code != 0).then(|| {
             err.lines()
                 .find(|l| l.starts_with("error") || l.starts_with("fatal"))

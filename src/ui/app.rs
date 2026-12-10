@@ -28,6 +28,8 @@ pub enum Mode {
 pub trait Screen {
     fn suspend(&mut self);
     fn resume(&mut self);
+    /// Show a line about a running operation; None when it is over.
+    fn progress(&mut self, _text: Option<&str>) {}
 }
 
 enum Then {
@@ -282,10 +284,15 @@ impl App {
             if plan.interactive {
                 screen.suspend();
             }
-            let outcome = ops::execute(&self.git, self.forge.as_ref(), stack, &plan);
+            if plan.rebase.is_some() && !plan.interactive {
+                screen.progress(Some("Rebasing…"));
+            }
+            let mut report = |done: usize, total: usize| screen.progress(Some(&format!("Rebasing: step {done} of {total}…")));
+            let outcome = ops::execute_with_progress(&self.git, self.forge.as_ref(), stack, &plan, &mut report);
             if plan.interactive {
                 screen.resume();
             }
+            screen.progress(None);
             outcome
         })();
         self.reload();
@@ -810,6 +817,26 @@ impl Screen for Terminal {
     }
     fn resume(&mut self) {
         self.0 = ratatui::init();
+    }
+    fn progress(&mut self, text: Option<&str>) {
+        use ratatui::crossterm::{cursor::MoveTo, queue, style::Print, terminal};
+        use std::io::Write;
+        let Some(text) = text else {
+            // The line was written behind ratatui's back: have it repaint everything.
+            let _ = self.0.clear();
+            return;
+        };
+        // The operation blocks the event loop, so write the status line directly.
+        let (cols, rows) = terminal::size().unwrap_or((80, 24));
+        let line: String = text.chars().take(cols as usize).collect();
+        let mut out = std::io::stdout();
+        let _ = queue!(
+            out,
+            MoveTo(0, rows.saturating_sub(1)),
+            terminal::Clear(terminal::ClearType::CurrentLine),
+            Print(line)
+        );
+        let _ = out.flush();
     }
 }
 

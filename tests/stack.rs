@@ -420,3 +420,31 @@ fn stash_that_no_longer_applies_is_kept() {
     );
     assert_eq!(r.g(&["stash", "list"]).lines().count(), 1, "the changes are not lost");
 }
+
+#[test]
+fn works_from_a_subdirectory_and_reports_progress() {
+    let r = stack3("a");
+    view(&r);
+    r.commit("a2.txt", "x\n", "a2");
+    std::fs::create_dir_all(r.path().join("deep/er")).unwrap();
+    // As when tt is started inside a package of a monorepo.
+    let git = tt::git::Git::new(r.path().join("deep/er"));
+    assert!(
+        !git.common_dir().unwrap().components().any(|c| c.as_os_str() == ".."),
+        "paths handed to git must not be relative"
+    );
+
+    let v = model::load(&git, &NoForge).unwrap();
+    let stack = v.stack.unwrap();
+    let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: None }).unwrap();
+    let mut seen = vec![];
+    let outcome = ops::execute_with_progress(&git, &NoForge, &stack, &plan, &mut |done, total| seen.push((done, total)));
+    assert_eq!(outcome.unwrap(), Outcome::Done);
+    assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
+    assert!(seen.iter().all(|(done, total)| done <= total), "{seen:?}");
+}
+
+#[test]
+fn relative_start_directory_is_made_absolute() {
+    assert!(tt::git::Git::new(".").dir.is_absolute());
+}

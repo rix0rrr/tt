@@ -378,6 +378,17 @@ uses exactly the same path. Requires git 2.38.
 
 For squash and reword the TUI is suspended while git runs the editor.
 
+**Progress.** While git rebases (restack and every other rewriting
+operation that is not waiting for your editor), the status line shows
+`Rebasing: step N of M…`, read a few times a second from git's own
+`rebase-merge/msgnum` and `end` files. A step is one line of the todo: a
+commit or a branch label.
+
+**Paths.** `tt` is often started in a subdirectory, where git reports its
+directory as `../../.git`. Every path `tt` hands to git is made absolute
+first: git runs the sequence editor from the top of the work tree, where a
+relative path points somewhere else.
+
 **Suggested branch name.** Stem = current branch name without a trailing
 `-<digits>`; suggestion = `<stem>-<n>` with the smallest unused `n ≥ 1`. The
 name is editable before confirming.

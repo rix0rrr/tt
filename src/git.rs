@@ -15,8 +15,11 @@ pub struct Git {
 
 impl Git {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
+        // Absolute, so every path derived from it is valid from any directory:
+        // git runs the rebase sequence editor from the top of the work tree.
+        let dir = dir.into();
         Git {
-            dir: dir.into(),
+            dir: std::path::absolute(&dir).unwrap_or(dir),
             dirs: OnceCell::new(),
         }
     }
@@ -65,6 +68,34 @@ impl Git {
         ))
     }
 
+    /// Run git and call `tick` every 100 ms until it exits. Returns (exit code, stderr).
+    pub fn raw_watched(&self, args: &[&str], env: &[(&str, &str)], tick: &mut dyn FnMut()) -> Result<(i32, String)> {
+        use std::io::Read;
+        let mut child = self
+            .cmd(args)
+            .envs(env.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("could not run git")?;
+        // Read stderr as it comes, so a chatty git never blocks on a full pipe.
+        let mut pipe = child.stderr.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.read_to_string(&mut text);
+            text
+        });
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            tick();
+        };
+        Ok((status.code().unwrap_or(-1), reader.join().unwrap_or_default()))
+    }
+
     /// True when git exits 0.
     pub fn ok(&self, args: &[&str]) -> bool {
         matches!(self.raw(args, &[]), Ok((0, _, _)))
@@ -111,11 +142,13 @@ impl Git {
         if self.dirs.get().is_none() {
             let out = self.run(&["rev-parse", "--git-dir", "--git-common-dir"])?;
             let abs = |p: &str| {
-                if Path::new(p).is_absolute() {
+                let joined = if Path::new(p).is_absolute() {
                     PathBuf::from(p)
                 } else {
                     self.dir.join(p)
-                }
+                };
+                // Resolve `..`: in a subdirectory git answers `../../.git`.
+                joined.canonicalize().unwrap_or(joined)
             };
             let mut lines = out.lines();
             let pair = (abs(lines.next().unwrap_or(".git")), abs(lines.next().unwrap_or(".git")));
