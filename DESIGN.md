@@ -270,10 +270,19 @@ resolves and continues in another terminal, and `tt` follows.
 
 ### Refresh
 
-Poll once a second: a cheap fingerprint (one `git status` call, plus
-modification times of the ref files, the rebase progress file, tt's state
-and the forge's file) and a full reload only when it changes. `r` forces a
+A background thread computes a fingerprint once a second: the output of
+`git status --porcelain=v2 --branch`, plus modification times of the ref
+files, the rebase progress file, tt's state and the forge's file. The UI
+thread only compares it with the fingerprint of the view on screen and
+reloads when they differ. `git status` takes over half a second in a large
+repository; run on the UI thread, it made key presses stutter. `r` forces a
 reload.
+
+Moving the cursor never calls git. Reloading does (four calls, §2), and so
+does opening the explorer.
+
+All git calls run with `GIT_OPTIONAL_LOCKS=0`, so the background `git status`
+never holds the index lock while you run git in another terminal.
 
 ## 6. Commit explorer
 

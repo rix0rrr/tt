@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Widget};
 use std::io::IsTerminal;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mode {
@@ -97,6 +97,7 @@ pub struct App {
     pub msg: String,
     prompt: Option<Prompt>,
     fingerprint: String,
+    loaded_at: Instant,
     pub quit: bool,
     /// The terminal renders hyperlinks.
     pub links: bool,
@@ -117,6 +118,7 @@ impl App {
             msg: String::new(),
             prompt: None,
             fingerprint: String::new(),
+            loaded_at: Instant::now(),
             quit: false,
             links: false,
         };
@@ -130,29 +132,6 @@ impl App {
         app
     }
 
-    /// Cheap summary of everything the view depends on: one git call (HEAD,
-    /// index and working tree) plus modification times of the ref files.
-    fn fingerprint(&self) -> String {
-        fn stamp(path: &std::path::Path, out: &mut String) {
-            let Ok(meta) = std::fs::metadata(path) else { return };
-            out.push_str(&format!("{}:{:?}\n", path.display(), meta.modified().ok()));
-            if meta.is_dir() {
-                std::fs::read_dir(path)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .for_each(|e| stamp(&e.path(), out));
-            }
-        }
-        let mut out = self.git.run(&["status", "--porcelain=v2", "--branch"]).unwrap_or_default();
-        for dir in [self.git.common_dir(), self.git.git_dir()].into_iter().flatten() {
-            for name in ["refs", "packed-refs", "rebase-merge/done", "gh-stack", "tt/state.json"] {
-                stamp(&dir.join(name), &mut out);
-            }
-        }
-        out
-    }
-
     pub fn reload(&mut self) {
         match model::load(&self.git, self.forge.as_ref()) {
             Ok(v) => self.view = v,
@@ -164,17 +143,27 @@ impl App {
         {
             self.explorer = None;
         }
-        self.fingerprint = self.fingerprint();
+        self.fingerprint = format!("{}{}", self.view.status, ref_stamps(&self.git));
+        self.loaded_at = Instant::now();
         if self.view.managed == Managed::Conflict && self.prompt.is_none() && self.mode == Mode::Edit {
             self.prompt = Some(Prompt::Conflict);
         }
     }
 
-    /// Called once a second: follow what happens in other terminals.
-    pub fn tick(&mut self) {
-        if self.fingerprint() != self.fingerprint {
+    /// Take in a fingerprint computed at `taken`: reload if the repository
+    /// changed since the view was built. Fingerprints from before the last
+    /// reload are stale and ignored.
+    pub fn observe(&mut self, taken: Instant, fingerprint: &str) {
+        if taken >= self.loaded_at && fingerprint != self.fingerprint {
             self.reload();
         }
+    }
+
+    /// Check for outside changes right now. The TUI does this on a background
+    /// thread instead (see `run`), because `git status` can take a while.
+    pub fn tick(&mut self) {
+        let taken = Instant::now();
+        self.observe(taken, &fingerprint(&self.git));
     }
 
     fn row(&self) -> Option<&Row> {
@@ -779,6 +768,40 @@ impl App {
     }
 }
 
+/// Modification times of everything outside the working tree that the view
+/// depends on: refs, rebase progress, the forge's file, tt's state.
+fn ref_stamps(git: &Git) -> String {
+    fn stamp(path: &std::path::Path, out: &mut String) {
+        let Ok(meta) = std::fs::metadata(path) else { return };
+        out.push_str(&format!("\n{}:{:?}", path.display(), meta.modified().ok()));
+        if meta.is_dir() {
+            std::fs::read_dir(path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .for_each(|e| stamp(&e.path(), out));
+        }
+    }
+    let mut out = String::new();
+    for dir in [git.common_dir(), git.git_dir()].into_iter().flatten() {
+        for name in ["refs", "packed-refs", "rebase-merge/done", "gh-stack", "tt/state.json"] {
+            stamp(&dir.join(name), &mut out);
+        }
+    }
+    out
+}
+
+/// Summary of everything the view depends on: `git status` (HEAD, index,
+/// working tree) plus `ref_stamps`. Slow in a big repository: keep it off the
+/// thread that handles keys.
+fn fingerprint(git: &Git) -> String {
+    format!(
+        "{}{}",
+        git.run(&["status", "--porcelain=v2", "--branch"]).unwrap_or_default(),
+        ref_stamps(git)
+    )
+}
+
 struct Terminal(ratatui::DefaultTerminal);
 
 impl Screen for Terminal {
@@ -793,12 +816,27 @@ impl Screen for Terminal {
 pub fn run(git: Git, forge: Box<dyn Forge>, mode: Mode) -> Result<()> {
     let mut app = App::new(git, forge, mode);
     app.links = super::hyperlinks_supported(|k| std::env::var(k).ok(), std::io::stdout().is_terminal());
+    // Watch for changes made in other terminals, once a second, without ever
+    // making a key press wait for git.
+    let (tx, changes) = std::sync::mpsc::channel();
+    let watched = app.git.clone();
+    std::thread::spawn(move || {
+        loop {
+            let taken = Instant::now();
+            if tx.send((taken, fingerprint(&watched))).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
     let mut term = Terminal(ratatui::init());
     let result = (|| -> Result<()> {
         while !app.quit {
             term.0.draw(|f| app.render(f.area(), f.buffer_mut()))?;
-            if !event::poll(Duration::from_secs(1))? {
-                app.tick();
+            while let Ok((taken, fingerprint)) = changes.try_recv() {
+                app.observe(taken, &fingerprint);
+            }
+            if !event::poll(Duration::from_millis(150))? {
                 continue;
             }
             let Event::Key(k) = event::read()? else { continue };

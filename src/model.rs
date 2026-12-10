@@ -89,6 +89,8 @@ pub struct View {
     pub readonly: Option<String>,
     /// Who holds the stack's branch list.
     pub managed: Managed,
+    /// Raw `git status` output the view was built from, for change detection.
+    pub status: String,
 }
 
 /// What the forge knows about branches, beyond the stack itself.
@@ -357,6 +359,7 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
     let snap = Snapshot::load(git)?;
     let mut view = View {
         head_branch: snap.branch.clone(),
+        status: snap.status.clone(),
         ..Default::default()
     };
     view.notes.extend(settled.map(|m| format!("Last operation: {m}.")));

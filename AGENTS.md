@@ -44,6 +44,9 @@ All four must be clean before a commit.
 - **Loading the view costs four git calls** (DESIGN §2). Do not add per-branch
   or per-commit git calls to `model.rs` or `state::reconcile`; get the answer
   from `Snapshot` or `Graph`. Operations may call git freely.
+- **Key handling never waits for git** unless the key asks for something
+  (an operation, a reload, opening the explorer). Change detection runs on a
+  background thread (`ui::app::run`).
 - **`tt` state lives in `<git-common-dir>/tt/`** and nowhere else. No config
   files in the work tree, no git notes, no custom refs.
 - **Planning is pure.** `ops.rs` turns `(Stack, Op)` into a plan (rebase

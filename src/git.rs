@@ -25,6 +25,10 @@ impl Git {
         let mut c = Command::new("git");
         // Stable, parseable output regardless of user config.
         c.args(["-c", "core.quotePath=false", "-c", "color.ui=false"]);
+        // tt polls `git status` in the background. Without this, status takes the
+        // index lock to save its refresh, and can make the user's own git
+        // command in another terminal fail with "index.lock exists".
+        c.env("GIT_OPTIONAL_LOCKS", "0");
         c.args(args).current_dir(&self.dir);
         c
     }
@@ -185,6 +189,8 @@ pub struct Snapshot {
     /// Files with unstaged changes, including untracked ones.
     pub unstaged: usize,
     pub staged: usize,
+    /// The raw `git status` output this was read from.
+    pub status: String,
     /// Full ref name to (sha, subject of its commit).
     pub refs: HashMap<String, (String, String)>,
     /// Local branch to the full name of its configured upstream.
@@ -193,8 +199,11 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn load(git: &Git) -> Result<Snapshot> {
-        let mut s = Snapshot::default();
-        for l in git.run(&["status", "--porcelain=v2", "--branch"])?.lines() {
+        let mut s = Snapshot {
+            status: git.run(&["status", "--porcelain=v2", "--branch"])?,
+            ..Default::default()
+        };
+        for l in s.status.clone().lines() {
             let b = l.as_bytes();
             if let Some(oid) = l.strip_prefix("# branch.oid ") {
                 s.head = if oid == "(initial)" { String::new() } else { oid.to_string() };
