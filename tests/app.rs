@@ -164,3 +164,42 @@ fn move_mode_can_explore_a_commit_before_switching() {
     assert!(app.quit);
     assert_eq!(r.git.current_branch().unwrap(), "b");
 }
+
+#[test]
+fn exploring_a_branch_label_shows_everything_the_branch_adds() {
+    let r = stack3("b");
+    r.g(&["commit", "-q", "--allow-empty", "-m", "Second on b", "-m", "With a body line."]);
+    r.commit("b2.txt", "more\n", "Third on b");
+    let mut edit = app(&r, Mode::Edit);
+    keys(&mut edit, "h\n");
+    let s = screen(&mut edit);
+    let has = |text: &str| s.iter().any(|l| l.contains(text));
+    assert!(has("Branch b: 3 commits") && has("Third on b") && has("Second on b"), "{s:#?}");
+    assert!(has("A b.txt") && has("A b2.txt"), "{s:#?}");
+    assert!(!has("a.txt"), "only this branch's changes: {s:#?}");
+    let rule = s.iter().find(|l| l.starts_with("───")).unwrap();
+    let below = &s[s.iter().position(|l| l == rule).unwrap() + 1];
+    assert_eq!(
+        rule.chars().position(|c| c == '┬'),
+        below.chars().position(|c| c == '│'),
+        "corner meets the separator"
+    );
+
+    // The message pane takes at most a third of the screen and scrolls.
+    keys(&mut edit, "\t\tjjjjjj");
+    assert!(screen(&mut edit).iter().any(|l| l.contains("With a body line.")));
+
+    // A single commit shows its own message.
+    keys(&mut edit, "qlj\n");
+    let s = screen(&mut edit);
+    assert!(
+        s.iter().any(|l| l.contains("Second on b")) && !s.iter().any(|l| l.contains("Third on b")),
+        "{s:#?}"
+    );
+
+    // In `tt m`, Enter switches, so Space is the way to look.
+    let mut mv = app(&r, Mode::Move);
+    keys(&mut mv, " ");
+    assert!(screen(&mut mv).iter().any(|l| l.contains("Branch b: 3 commits")));
+    assert!(!mv.quit);
+}

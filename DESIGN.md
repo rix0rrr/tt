@@ -13,7 +13,7 @@ notices and redraws.
 |---|---|
 | `tt` | Print the current stack (same rendering as the timeline) and exit. |
 | `tt e` / `tt edit` | Full TUI: explore and modify the stack. |
-| `tt m` / `tt move` | Timeline starting on the branch column; Enter on a branch checks it out (restacking up to it if it is stale, §7) and exits. Navigation and the commit explorer work as in `tt e` (`l`, then Enter on a commit); keys that change the stack are off. |
+| `tt m` / `tt move` | Timeline starting on the branch column; Enter on a branch checks it out (restacking up to it if it is stale, §7) and exits. Navigation and the explorer work as in `tt e` (Space, or Enter on a commit); keys that change the stack are off. |
 
 "Current stack" is the stack containing the checked-out branch. One stack is
 shown at a time. Stacks are strictly linear.
@@ -217,24 +217,37 @@ reload.
 
 ## 6. Commit explorer
 
-Enter on a commit, the working copy row or the staged row opens the explorer;
-`q`/`Esc` closes it.
+Enter or Space opens the explorer on the selected cell; `q`/`Esc` closes it.
+
+- On a **commit**: that commit.
+- On a **branch label**: everything the branch adds, i.e. the diff from its
+  `base` to its tip, not just its last commit.
+- On the **working copy** or **staged** row: those changes.
+
+In `tt m`, Enter on a branch label checks it out, so use Space there.
 
 ```
-┌ timeline (small, ~7 rows, selection centered) ─────────────┐
-├ files ───────────┬ diff ───────────────────────────────────┤
-│ A README.md      │ @@ -10,6 +10,7 @@                       │
-│   src/           │  unchanged                              │
-│ M   auth.rs      │ -old line                               │
-│ M   main.rs      │ +new line                               │
-└──────────────────┴─────────────────────────────────────────┘
+ Branch login-2: 2 commits                          ← messages (scrolls)
+ 0a9b8c7  Rico, 2026-12-10
+ Add session store
+─────────────────┬──────────────────────────────────
+A README.md      │ @@ -10,6 +10,7 @@
+  src/           │  unchanged
+M   auth.rs      │ -old line
+M   main.rs      │ +new line
 ```
 
+- The top pane describes what is shown: for a commit its id, author, date,
+  title and message; for a branch a count and then the same for each of its
+  commits, newest first. It takes at most a third of the height and scrolls
+  when it has focus. The timeline is not shown while exploring.
+- The rule under it joins the pane separator with a `┬`.
 - The file tree shows only files changed in that commit.
 - The diff comes from git (`git show` / `git diff` / `git diff --cached`),
   parsed from unified format. Rendering is built in.
-- Added lines have a dark green background, with the changed part of the
-  line in brighter green; removed lines the same in red. Intra-line spans
+- Added lines have a very dark green background, with the changed part of
+  the line in brighter green; removed lines the same in red. Unchanged
+  context lines are gray. Intra-line spans
   come from pairing adjacent removed/added lines and diffing them with
   `similar`.
 - On the working copy and staged rows, `s` stages or unstages the selected
@@ -321,8 +334,8 @@ again (best effort) and `op.json` is deleted.
 | `h` `l` | Branch column / commit column | Focus files / diff |
 | `d` `u` | (see below) | Half a page down / up in the diff |
 | `n` `N` | (see below) | Next / previous hunk |
-| `Tab` | — | Cycle focus: timeline, files, diff |
-| `Enter` | Open explorer | — |
+| `Tab` | — | Cycle focus: files, diff, messages |
+| `Enter` `Space` | Open explorer (in `tt m`, Enter on a branch checks it out) | — |
 | `q` `Esc` | Quit | Close explorer |
 | `J` `K` | Move selected commit or branch down/up | — |
 | `[` `]` | Shift selected branch label down/up | — |

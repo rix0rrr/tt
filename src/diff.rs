@@ -175,14 +175,63 @@ impl FileDiff {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     Commit(String),
+    /// Everything a branch adds on top of the one below it.
+    Range {
+        base: String,
+        tip: String,
+        name: String,
+    },
     WorkingCopy,
     Staged,
+}
+
+/// A line of the explorer's description pane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MsgKind {
+    /// Short id, author, date.
+    Meta,
+    Title,
+    Body,
+}
+
+/// What `source` is, in words: commit messages for commits and branches.
+pub fn describe(git: &Git, source: &Source) -> Vec<(MsgKind, String)> {
+    let messages = |revs: &[&str]| -> Vec<Vec<(MsgKind, String)>> {
+        let format = ["log", "--date=short", "--format=%x01%h  %an, %ad%n%B"];
+        let out = git.run(&[&format[..], revs].concat()).unwrap_or_default();
+        out.split('\x01')
+            .filter(|c| !c.trim().is_empty())
+            .map(|c| {
+                let kinds = [MsgKind::Meta, MsgKind::Title].into_iter().chain(std::iter::repeat(MsgKind::Body));
+                kinds.zip(c.trim_end().lines().map(String::from)).collect()
+            })
+            .collect()
+    };
+    match source {
+        Source::WorkingCopy => vec![(MsgKind::Title, "Working copy: changes that are not staged".into())],
+        Source::Staged => vec![(MsgKind::Title, "Staged: what the next commit will contain".into())],
+        Source::Commit(sha) => messages(&["-1", sha]).concat(),
+        Source::Range { base, tip, name } => {
+            let commits = messages(&[&format!("{base}..{tip}")]);
+            let n = commits.len();
+            let mut out = vec![(
+                MsgKind::Title,
+                format!("Branch {name}: {n} commit{}", if n == 1 { "" } else { "s" }),
+            )];
+            for c in commits {
+                out.push((MsgKind::Body, String::new()));
+                out.extend(c);
+            }
+            out
+        }
+    }
 }
 
 pub fn load(git: &Git, source: &Source) -> Result<Vec<FileDiff>> {
     let common = ["--no-color", "--no-ext-diff", "-M", "--patch"];
     let text = match source {
         Source::Commit(sha) => git.run(&[&["show", "--format="], &common[..], &[sha]].concat())?,
+        Source::Range { base, tip, .. } => git.run(&[&["diff"], &common[..], &[base, tip]].concat())?,
         Source::Staged => git.run(&[&["diff", "--cached"], &common[..]].concat())?,
         Source::WorkingCopy => git.run(&[&["diff"], &common[..]].concat())?,
     };
@@ -210,7 +259,7 @@ pub fn toggle_file(git: &Git, source: &Source, f: &FileDiff) -> Result<()> {
             args.extend(f.old_path.as_deref());
             git.run(&args)?
         }
-        Source::Commit(_) => anyhow::bail!("commits cannot be staged"),
+        _ => anyhow::bail!("commits cannot be staged"),
     };
     Ok(())
 }
@@ -224,7 +273,7 @@ pub fn toggle_hunk(git: &Git, source: &Source, f: &FileDiff, hunk: usize) -> Res
     match source {
         Source::WorkingCopy => git.run_stdin(&["apply", "--cached", "-"], &patch)?,
         Source::Staged => git.run_stdin(&["apply", "--cached", "-R", "-"], &patch)?,
-        Source::Commit(_) => anyhow::bail!("commits cannot be staged"),
+        _ => anyhow::bail!("commits cannot be staged"),
     };
     Ok(())
 }

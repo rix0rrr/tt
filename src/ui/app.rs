@@ -1,6 +1,6 @@
 //! `tt e` and `tt m`: event loop, key handling, prompts.
 
-use super::explorer::{Explorer, Focus};
+use super::explorer::Explorer;
 use super::timeline::{self, Cursor};
 use crate::diff::Source;
 use crate::forge::{Forge, SubmitPlan};
@@ -60,7 +60,8 @@ enum Prompt {
 
 const HELP: &[&str] = &[
     "j k      move            h l     branch / commit column",
-    "g G      top / bottom    Enter   open commit explorer",
+    "g G      top / bottom    Enter Space  explore: a commit, or on a branch",
+    "                                      label everything that branch adds",
     "J K      move the selected commit or branch down / up",
     "[ ]      shift the selected branch label down / up",
     "R        restack         u       undo last operation",
@@ -73,8 +74,8 @@ const HELP: &[&str] = &[
     "r        reload          q Esc   quit / close",
     "",
     "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage",
-    "tt m:     Enter on a branch checks it out and exits; on a commit (l) it",
-    "          opens the explorer. Keys that change the stack are off.",
+    "tt m:     Enter on a branch checks it out and exits. Space explores.",
+    "          Keys that change the stack are off.",
     "Markers:  ↑ ↓ ahead/behind  ⇅ diverged  ✗ upstream gone",
     "Branches above the `needs restack` line are stale. Checking one out (c)",
     "restacks up to it first.",
@@ -246,18 +247,24 @@ impl App {
     }
 
     fn open_explorer(&mut self) {
-        let source = match self.row().map(|r| &r.kind) {
-            Some(Kind::Commit(c)) | Some(Kind::Trunk(c)) => Source::Commit(c.sha.clone()),
-            Some(Kind::WorkingCopy(_)) => Source::WorkingCopy,
-            Some(Kind::Staged(_)) => Source::Staged,
+        // On a branch label: everything the branch adds. Otherwise the one row.
+        let branch = self.row().filter(|_| self.cursor.on_branch).and_then(|r| r.branch);
+        let source = match (
+            branch.and_then(|i| self.view.layout.as_ref()?.branches.get(i)),
+            self.row().map(|r| &r.kind),
+        ) {
+            (Some(b), _) => Source::Range {
+                base: b.base.clone(),
+                tip: b.tip.clone(),
+                name: b.name.clone(),
+            },
+            (_, Some(Kind::Commit(c))) | (_, Some(Kind::Trunk(c))) => Source::Commit(c.sha.clone()),
+            (_, Some(Kind::WorkingCopy(_))) => Source::WorkingCopy,
+            (_, Some(Kind::Staged(_))) => Source::Staged,
             _ => return,
         };
-        let focus = self.explorer.as_ref().map_or(Focus::Files, |e| e.focus);
         match Explorer::open(&self.git, source) {
-            Ok(mut e) => {
-                e.focus = focus;
-                self.explorer = Some(e);
-            }
+            Ok(e) => self.explorer = Some(e),
             Err(e) => self.msg = e.to_string(),
         }
     }
@@ -458,7 +465,7 @@ impl App {
                     on_branch: true,
                 };
             }
-            '\n' => self.open_explorer(),
+            '\n' | ' ' => self.open_explorer(),
             'r' => self.reload(),
             '?' => self.prompt = Some(Prompt::Help),
             'q' | '\x1b' => self.quit = true,
@@ -632,31 +639,20 @@ impl App {
                     app.quit = app.view.head_branch.as_ref() == Some(&name) || app.view.rebase.is_some();
                     Ok(())
                 }),
-                'j' | 'k' | 'g' | 'G' | 'h' | 'l' | '\n' | 'r' | '?' | 'q' | '\x1b' => self.try_or_msg(|app| app.timeline_key(c, screen)),
+                'j' | 'k' | 'g' | 'G' | 'h' | 'l' | '\n' | ' ' | 'r' | '?' | 'q' | '\x1b' => {
+                    self.try_or_msg(|app| app.timeline_key(c, screen))
+                }
                 _ => {}
             }
             return;
         }
-        let Some(focus) = self.explorer.as_ref().map(|e| e.focus) else {
+        if self.explorer.is_none() {
             return self.try_or_msg(|app| app.timeline_key(c, screen));
-        };
-        match (c, focus) {
-            ('q' | '\x1b', _) => self.explorer = None,
-            ('?', _) => self.prompt = Some(Prompt::Help),
-            ('r', _) => self.reload(),
-            ('\t', _) => {
-                let next = match focus {
-                    Focus::Timeline => Focus::Files,
-                    Focus::Files => Focus::Diff,
-                    Focus::Diff => Focus::Timeline,
-                };
-                self.explorer.as_mut().unwrap().focus = next;
-            }
-            ('j' | 'k', Focus::Timeline) => {
-                self.cursor.on_branch = false;
-                self.step(c == 'j');
-                self.open_explorer();
-            }
+        }
+        match c {
+            'q' | '\x1b' => self.explorer = None,
+            '?' => self.prompt = Some(Prompt::Help),
+            'r' => self.reload(),
             _ => {
                 let git = self.git.clone();
                 match self.explorer.as_mut().unwrap().key(&git, c) {
@@ -681,27 +677,10 @@ impl App {
         let dim = super::timeline::dim();
         match &mut self.explorer {
             None => timeline::render(&self.view, Some(self.cursor), body, buf),
-            Some(ex) => {
-                // Small timeline on top, explorer below a rule.
-                let th = (self.view.rows.len() as u16).clamp(1, 7).min(body.height / 3);
-                let cursor = Cursor {
-                    row: self.cursor.row,
-                    on_branch: false,
-                };
-                timeline::render(&self.view, Some(cursor), Rect { height: th, ..body }, buf);
-                buf.set_string(body.x, body.y + th, "─".repeat(body.width as usize), dim);
-                ex.render(
-                    Rect {
-                        y: body.y + th + 1,
-                        height: body.height.saturating_sub(th + 1),
-                        ..body
-                    },
-                    buf,
-                );
-            }
+            Some(ex) => ex.render(body, buf),
         }
         let hints = match (self.mode, &self.explorer) {
-            (Mode::Move, None) => "j/k select   Enter check out branch   l then Enter: explore a commit   ? help   q quit",
+            (Mode::Move, None) => "j/k select   Enter check out branch   Space explore   l commits   ? help   q quit",
             (_, Some(ex)) if ex.can_stage() => "Tab focus   j/k move   s stage/unstage   n/N hunk   q close   ? help",
             (_, Some(_)) => "Tab focus   j/k move   n/N hunk   q close   ? help",
             _ => "j/k move   h/l branch/commit   Enter open   J/K move   R restack   S submit   u undo   ? help   q quit",

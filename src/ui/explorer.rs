@@ -1,6 +1,7 @@
-//! Commit explorer: tree of changed files on the left, diff on the right.
+//! Commit explorer: commit message(s) on top, tree of changed files on the
+//! left, diff on the right.
 
-use crate::diff::{self, FileDiff, Line, Source};
+use crate::diff::{self, FileDiff, Line, MsgKind, Source};
 use crate::git::Git;
 use anyhow::Result;
 use ratatui::buffer::Buffer;
@@ -9,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Focus {
-    Timeline,
+    Message,
     Files,
     Diff,
 }
@@ -22,6 +23,9 @@ pub struct Explorer {
     /// Cursor line in the diff pane.
     pub line: usize,
     scroll: usize,
+    /// Commit titles and messages, shown above the panes.
+    pub message: Vec<(MsgKind, String)>,
+    message_scroll: usize,
 }
 
 /// One line of the diff pane.
@@ -52,6 +56,8 @@ impl Explorer {
     pub fn open(git: &Git, source: Source) -> Result<Explorer> {
         let files = diff::load(git, &source)?;
         Ok(Explorer {
+            message: diff::describe(git, &source),
+            message_scroll: 0,
             source,
             files,
             file: 0,
@@ -75,7 +81,7 @@ impl Explorer {
     }
 
     pub fn can_stage(&self) -> bool {
-        !matches!(self.source, Source::Commit(_))
+        matches!(self.source, Source::WorkingCopy | Source::Staged)
     }
 
     fn lines(&self) -> Vec<DLine<'_>> {
@@ -128,6 +134,11 @@ impl Explorer {
     /// Handle a key in the files or diff pane. Returns true if the index changed.
     pub fn key(&mut self, git: &Git, c: char) -> Result<bool> {
         match (self.focus, c) {
+            (Focus::Message, '\t') => self.focus = Focus::Files,
+            (Focus::Files, '\t') => self.focus = Focus::Diff,
+            (Focus::Diff, '\t') => self.focus = Focus::Message,
+            (Focus::Message, 'j') => self.message_scroll = (self.message_scroll + 1).min(self.message.len().saturating_sub(1)),
+            (Focus::Message, 'k') => self.message_scroll = self.message_scroll.saturating_sub(1),
             (Focus::Files, 'j') => self.select_file(1),
             (Focus::Files, 'k') => self.select_file(-1),
             (Focus::Files, 'l') | (Focus::Files, '\n') => self.focus = Focus::Diff,
@@ -155,14 +166,40 @@ impl Explorer {
     }
 
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
+        let dim = super::timeline::dim();
         let left_w = (area.width / 3).clamp(20, 40).min(area.width);
+
+        // Commit message(s), then a rule that meets the pane separator.
+        let msg_h = (self.message.len() as u16).clamp(1, (area.height / 3).max(1));
+        self.message_scroll = self.message_scroll.min(self.message.len().saturating_sub(msg_h as usize));
+        for (n, (kind, text)) in self.message.iter().skip(self.message_scroll).take(msg_h as usize).enumerate() {
+            let style = match kind {
+                MsgKind::Meta => dim,
+                MsgKind::Title => Style::new().add_modifier(Modifier::BOLD),
+                MsgKind::Body => Style::new(),
+            };
+            buf.set_stringn(area.x + 1, area.y + n as u16, text, area.width.saturating_sub(1) as usize, style);
+        }
+        if self.focus == Focus::Message {
+            buf.set_string(area.x, area.y, "▌", Style::new().fg(Color::Yellow));
+        }
+        let rule_y = area.y + msg_h;
+        buf.set_string(area.x, rule_y, "─".repeat(area.width as usize), dim);
+        let area = Rect {
+            y: rule_y + 1,
+            height: area.height.saturating_sub(msg_h + 1),
+            ..area
+        };
+        if left_w < area.width {
+            buf.set_string(area.x + left_w, rule_y, "┬", dim);
+        }
+
         let left = Rect { width: left_w, ..area };
         let right = Rect {
             x: area.x + left_w + 1,
             width: area.width.saturating_sub(left_w + 1),
             ..area
         };
-        let dim = super::timeline::dim();
         for y in area.y..area.y + area.height {
             buf.set_string(area.x + left_w, y, "│", dim);
         }
@@ -219,10 +256,10 @@ impl Explorer {
                 DLine::Text(_, l) => {
                     // Changed lines get a dark background, the changed part a brighter one.
                     let (base, bright) = match l.kind {
-                        '+' => (Style::new().bg(Color::Rgb(0, 64, 0)), Style::new().bg(Color::Rgb(0, 128, 0))),
+                        '+' => (Style::new().bg(Color::Rgb(0, 40, 0)), Style::new().bg(Color::Rgb(0, 128, 0))),
                         '-' => (Style::new().bg(Color::Rgb(72, 0, 0)), Style::new().bg(Color::Rgb(150, 0, 0))),
-                        '\\' => (dim, dim),
-                        _ => (Style::new(), Style::new()),
+                        // Unchanged context recedes behind the changes.
+                        _ => (dim, dim),
                     };
                     buf.set_style(
                         Rect {
