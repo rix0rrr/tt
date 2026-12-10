@@ -146,10 +146,18 @@ pub fn render(view: &View, cursor: Option<Cursor>, links: bool, area: Rect, buf:
             // counts as four columns; ratatui has no other way to emit it.
             let link = format!("\x1b]8;;{url}\x1b\\{PR_TAG}\x1b]8;;\x1b\\");
             let width = NonZeroU16::new(PR_TAG.len() as u16).unwrap();
+            let style = Style::new().fg(Color::Blue);
             buf[(x + 1, y)]
                 .set_symbol(&link)
-                .set_style(Style::new().fg(Color::Blue))
+                .set_style(style)
                 .set_diff_option(CellDiffOption::ForcedWidth(width));
+            // The columns the link covers also hold its letters. ratatui skips
+            // them while the link is there, but compares them when the screen
+            // changes: left blank, they would look unchanged and the tag would
+            // stay on screen after switching views.
+            for (k, ch) in PR_TAG.chars().enumerate().skip(1) {
+                buf[(x + 1 + k as u16, y)].set_char(ch).set_style(style);
+            }
         }
         if let Some(full) = label_text(row) {
             let selected = here.is_some_and(|c| c.on_branch);
@@ -256,6 +264,28 @@ mod tests {
         let mut buf = Buffer::empty(area);
         render(&v, None, true, area, &mut buf);
         assert!(buf[(56, 2)].symbol().contains("[PR]"), "tag sits in the last four columns");
+    }
+
+    #[test]
+    fn pull_request_tag_is_erased_when_the_screen_changes() {
+        let mut v = view();
+        v.rows[2].label.as_mut().unwrap().url = Some("https://example.com/pull/7".into());
+        let area = Rect::new(0, 0, 60, 3);
+        let mut with_tag = Buffer::empty(area);
+        render(&v, None, true, area, &mut with_tag);
+        let tag_x = (0..60).find(|&x| with_tag[(x, 2)].symbol().contains("[PR]")).unwrap();
+
+        // What ratatui sends to the terminal when the next frame is blank there.
+        let blank = Buffer::empty(area);
+        let updates = with_tag.diff(&blank);
+        for x in tag_x..tag_x + 4 {
+            assert!(
+                updates.iter().any(|(ux, uy, _)| (*ux, *uy) == (x, 2)),
+                "column {x} of the tag is not redrawn"
+            );
+        }
+        // And while the tag stays, nothing is redrawn.
+        assert!(with_tag.diff(&with_tag.clone()).is_empty());
     }
 
     #[test]
