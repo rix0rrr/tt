@@ -13,7 +13,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use ratatui::widgets::{Block, Clear, Paragraph, Widget};
+use ratatui::widgets::{Block, Clear, Padding, Paragraph, Widget};
 use std::io::IsTerminal;
 use std::time::Duration;
 
@@ -755,8 +755,13 @@ impl App {
                     .collect(),
             ),
         };
-        let w = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(0).max(title.len()) as u16 + 4).min(area.width);
-        let h = (lines.len() as u16 + 2).min(area.height);
+        // Border, then breathing room: three columns left and right, a line
+        // above and below. On a small screen the text matters more than the air.
+        let text_w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0).max(title.len() + 2) as u16;
+        let pad_x = if text_w + 2 + 6 <= area.width { 3 } else { 0 };
+        let pad_y = if lines.len() as u16 + 2 + 2 <= area.height { 1 } else { 0 };
+        let w = (text_w + 2 + 2 * pad_x).min(area.width);
+        let h = (lines.len() as u16 + 2 + 2 * pad_y).min(area.height);
         let popup = Rect {
             x: area.x + (area.width - w) / 2,
             y: area.y + (area.height - h) / 2,
@@ -765,7 +770,11 @@ impl App {
         };
         Clear.render(popup, buf);
         Paragraph::new(lines.join("\n"))
-            .block(Block::bordered().title(title))
+            .block(
+                Block::bordered()
+                    .title(format!(" {title} "))
+                    .padding(Padding::symmetric(pad_x, pad_y)),
+            )
             .render(popup, buf);
     }
 }
