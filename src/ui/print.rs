@@ -7,23 +7,17 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 
 fn sgr(fg: Color, m: Modifier) -> String {
-    let mut codes = vec![];
-    if m.contains(Modifier::BOLD) {
-        codes.push("1");
-    }
-    if m.contains(Modifier::DIM) {
-        codes.push("2");
-    }
-    codes.push(match fg {
-        Color::Red => "31",
-        Color::Green => "32",
-        Color::Yellow => "33",
-        Color::Blue => "34",
-        Color::Cyan => "36",
-        Color::Indexed(238) => "38;5;238",
-        _ => "39",
-    });
-    format!("\x1b[0;{}m", codes.join(";"))
+    let color = match fg {
+        Color::Red => "31".to_string(),
+        Color::Green => "32".to_string(),
+        Color::Yellow => "33".to_string(),
+        Color::Blue => "34".to_string(),
+        Color::Cyan => "36".to_string(),
+        Color::Indexed(n) => format!("38;5;{n}"),
+        _ => "39".to_string(),
+    };
+    let bold = if m.contains(Modifier::BOLD) { "1;" } else { "" };
+    format!("\x1b[0;{bold}{color}m")
 }
 
 /// The timeline as text lines, with ANSI colors if `color`.

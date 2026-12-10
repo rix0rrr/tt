@@ -162,7 +162,7 @@ impl Explorer {
             width: area.width.saturating_sub(left_w + 1),
             ..area
         };
-        let dim = Style::new().add_modifier(Modifier::DIM);
+        let dim = super::timeline::dim();
         for y in area.y..area.y + area.height {
             buf.set_string(area.x + left_w, y, "│", dim);
         }

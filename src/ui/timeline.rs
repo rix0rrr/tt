@@ -8,8 +8,15 @@ use ratatui::style::{Color, Modifier, Style};
 /// Branch names are cut to this width (with an ellipsis on the left).
 pub const MAX_BRANCH: usize = 18;
 
-/// Darker than dimmed text, so the restack line recedes behind the commits.
+/// Secondary text. An explicit mid gray: the terminal's "dim" attribute is
+/// often barely distinguishable from normal text.
+pub const GRAY: Color = Color::Indexed(243);
+/// Darker still, so the restack line recedes behind the commits.
 pub const LINE_GRAY: Color = Color::Indexed(238);
+
+pub fn dim() -> Style {
+    Style::new().fg(GRAY)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Cursor {
@@ -52,7 +59,7 @@ pub fn branch_width(view: &View) -> usize {
 }
 
 fn commit_cell(row: &Row) -> Vec<(String, Style)> {
-    let dim = Style::new().add_modifier(Modifier::DIM);
+    let dim = dim();
     let files = |n: &usize| format!("  {n} file{}", if *n == 1 { "" } else { "s" });
     let phase = match row.phase {
         Some(Phase::Done) => dim,
@@ -67,7 +74,12 @@ fn commit_cell(row: &Row) -> Vec<(String, Style)> {
         Kind::Commit(c) => vec![
             (
                 format!("{arrow}{} ", c.sha.chars().take(7).collect::<String>()),
-                phase.fg(Color::Cyan),
+                // Applied commits are gray all over; the rest keep a cyan id.
+                if row.phase == Some(Phase::Done) {
+                    dim
+                } else {
+                    phase.fg(Color::Cyan)
+                },
             ),
             (c.subject.clone(), phase),
         ],
@@ -81,7 +93,7 @@ fn commit_cell(row: &Row) -> Vec<(String, Style)> {
 fn label_style(row: &Row) -> Style {
     let l = row.label.as_ref().unwrap();
     match (&row.kind, l.current) {
-        (Kind::Trunk(_), false) => Style::new().add_modifier(Modifier::DIM),
+        (Kind::Trunk(_), false) => dim(),
         (_, true) => Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
         _ => Style::new().fg(Color::Yellow),
     }

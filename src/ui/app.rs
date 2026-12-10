@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Clear, Paragraph, Widget};
 use std::time::Duration;
 
@@ -678,7 +678,7 @@ impl App {
             height: area.height.saturating_sub(notes + 1),
             ..area
         };
-        let dim = Style::new().add_modifier(Modifier::DIM);
+        let dim = super::timeline::dim();
         match &mut self.explorer {
             None => timeline::render(&self.view, Some(self.cursor), body, buf),
             Some(ex) => {

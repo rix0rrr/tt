@@ -189,6 +189,8 @@ Top of the stack is at the top of the screen, trunk at the bottom.
   above the line is stale, and nothing below it is. The line is not
   selectable.
 - Branch labels are yellow (the checked-out one bold), commit ids cyan.
+  Secondary text (trunk, file counts, applied commits, hints) is an explicit
+  mid gray rather than the terminal's "dim", which is often too close to white.
 - Markers next to a branch: `↑n ↓n` ahead/behind upstream, `⇅` diverged
   (needs force push), `✗` upstream gone, none for unpushed.
 - The cursor is on one cell: a branch label or a commit.
