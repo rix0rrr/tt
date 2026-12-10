@@ -13,7 +13,7 @@ notices and redraws.
 |---|---|
 | `tt` | Print the current stack (same rendering as the timeline) and exit. |
 | `tt e` / `tt edit` | Full TUI: explore and modify the stack. |
-| `tt m` / `tt move` | Timeline with a branch-only cursor; Enter checks out that branch and exits. |
+| `tt m` / `tt move` | Timeline with a branch-only cursor; Enter checks out that branch (restacking up to it if it is stale, §7) and exits. |
 
 "Current stack" is the stack containing the checked-out branch. One stack is
 shown at a time. Stacks are strictly linear.
@@ -167,13 +167,14 @@ After that, `state.json` is the source of truth until the user re-imports.
 Top of the stack is at the top of the screen, trunk at the bottom.
 
 ```
- BRANCH            COMMIT
-                   ○ working copy     3 files
-                   ● staged           1 file
  …ture/login-3 ↑2  a1b2c3d Add login form validation
                    d4e5f6a Wire up form
- …ture/login-2 ⟳   0a9b8c7 Add session store
- …ture/login-1 ✗   1122334 Add user model
+ …ture/login-2     0a9b8c7 Add session store
+── needs restack ───────────────────────────────
+                   ○ working copy     3 files
+                   ● staged           1 file
+ …ture/login-1     5566778 Fix found during review
+                   1122334 Add user model
  main              99aabbc (trunk)
 ```
 
@@ -183,8 +184,13 @@ Top of the stack is at the top of the screen, trunk at the bottom.
 - The branch column has a fixed maximum width; long names are truncated with
   an ellipsis **on the left**. The selected branch is drawn in full,
   overlapping the commit column, without shifting any layout.
-- Markers next to a branch: `⟳` needs restack, `↑n ↓n` ahead/behind upstream,
-  `⇅` diverged (needs force push), `✗` upstream gone, none for unpushed.
+- A gray **`needs restack`** line is drawn under the lowest stale branch.
+  Restacking replays that branch and everything above it, so the whole part
+  above the line is stale, and nothing below it is. The line is not
+  selectable.
+- Branch labels are yellow (the checked-out one bold), commit ids cyan.
+- Markers next to a branch: `↑n ↓n` ahead/behind upstream, `⇅` diverged
+  (needs force push), `✗` upstream gone, none for unpushed.
 - The cursor is on one cell: a branch label or a commit.
 
 ### Rebase in progress
@@ -259,6 +265,7 @@ uses exactly the same path. Requires git 2.38.
 | Operation | Effect |
 |---|---|
 | Restack | Todo of every branch's `base..tip` from the lowest stale branch up. |
+| Check out a branch | Plain `git checkout` below the line. A branch above the line is first restacked **up to and including itself** (branches above it stay stale and the line moves up), then checked out; if that rebase stops, you land on the branch once you finish it, or back where you were if you abort. With uncommitted changes the restack is skipped and tt says so. |
 | Move commit up/down | Swap with its neighbor. If the neighbor is a branch boundary, the commit changes branch: that is a plain `update-ref` of the label, no rebase. |
 | Move branch up/down | Swap two adjacent branches, each with all its commits. |
 | Shift label up/down | Move only the label by one commit (`update-ref`). |
@@ -315,7 +322,7 @@ again (best effort) and `op.json` is deleted.
 | `b` | Add branch at commit | — |
 | `a` | Add existing branch to stack | — |
 | `n` | Rename unpushed branch | — |
-| `c` | Check out selected branch | — |
+| `c` | Check out selected branch, restacking up to it if needed | — |
 | `f` | Fetch | — |
 | `S` | Submit | — |
 | `I` | Re-import stack from forge | — |

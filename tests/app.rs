@@ -52,7 +52,14 @@ fn edit_mode_restacks_moves_and_adds_a_branch() {
     let mut app = app(&r, Mode::Edit);
     r.commit("a2.txt", "x\n", "a2");
     app.tick();
-    assert!(screen(&mut app).iter().any(|l| l.contains("b ⟳")), "{:#?}", screen(&mut app));
+    // The line sits between the stale branches and the commit that was added.
+    let s = screen(&mut app);
+    let row = |text: &str| {
+        s.iter()
+            .position(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("{text} not in {s:#?}"))
+    };
+    assert!(row(" b ") < row("── needs restack ─") && row("── needs restack ─") < row("a2"));
 
     keys(&mut app, "R");
     assert_eq!(app.msg, "done (u to undo)");
@@ -104,4 +111,29 @@ fn explorer_shows_files_and_stages_a_file() {
     );
     keys(&mut app, "q");
     assert!(app.explorer.is_none() && !app.quit);
+}
+
+#[test]
+fn moving_to_a_stale_branch_restacks_up_to_it() {
+    let r = stack3("a");
+    let mut seen = app(&r, Mode::Move); // tt knows the stack
+    r.commit("a2.txt", "x\n", "a2");
+    seen.tick();
+    let c_before = r.g(&["rev-parse", "c"]);
+
+    // Labels: c, b, (line), a. From `a`, one up is `b`.
+    keys(&mut seen, "k\n");
+    assert!(seen.quit, "{}", seen.msg);
+    assert_eq!(r.git.current_branch().unwrap(), "b");
+    assert_eq!(r.subjects("main..b"), ["a", "a2", "b"]);
+    assert_eq!(r.g(&["rev-parse", "c"]), c_before, "branches above the target are left alone");
+
+    // `c` is still above the line; a dirty tree skips the restack but still moves.
+    r.write("b.txt", "dirty\n");
+    let mut again = app(&r, Mode::Move);
+    assert!(screen(&mut again).iter().any(|l| l.contains("── needs restack ─")));
+    keys(&mut again, "k\n");
+    assert_eq!(r.git.current_branch().unwrap(), "c");
+    assert_eq!(r.g(&["rev-parse", "c"]), c_before);
+    assert!(again.msg.contains("without restacking"));
 }

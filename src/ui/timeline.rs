@@ -70,6 +70,7 @@ fn commit_cell(row: &Row) -> Vec<(String, Style)> {
         ],
         Kind::Trunk(c) => vec![(format!("{} {}", c.sha.chars().take(7).collect::<String>(), c.subject), dim)],
         Kind::EmptyBranch => vec![("(no commits)".into(), dim)],
+        Kind::RestackLine => vec![],
         Kind::Note(t) => vec![(t.clone(), phase.add_modifier(Modifier::ITALIC))],
     }
 }
@@ -96,6 +97,11 @@ pub fn render(view: &View, cursor: Option<Cursor>, area: Rect, buf: &mut Buffer)
         let y = area.y + (i - top) as u16;
         let here = cursor.filter(|c| c.row == i);
         let select = Style::new().add_modifier(Modifier::REVERSED);
+        if row.kind == Kind::RestackLine {
+            let line = format!("── needs restack {}", "─".repeat(area.width as usize));
+            buf.set_stringn(area.x, y, line, area.width as usize, Style::new().fg(Color::DarkGray));
+            continue;
+        }
 
         let mut x = area.x + 1 + bw as u16 + 1;
         for (text, style) in commit_cell(row) {
@@ -155,7 +161,7 @@ mod tests {
         };
         View {
             rows: vec![
-                row("huijbers/feature/very-long-login-3", "⟳", "aaaaaaa1", "Top commit"),
+                row("huijbers/feature/very-long-login-3", "↑2", "aaaaaaa1", "Top commit"),
                 row("", "", "bbbbbbb2", "Middle commit"),
                 row("short", "", "ccccccc3", "Bottom commit"),
             ],
@@ -175,7 +181,7 @@ mod tests {
     #[test]
     fn long_names_are_cut_on_the_left_and_columns_line_up() {
         let lines = draw(None);
-        assert_eq!(lines[0], " …ry-long-login-3 ⟳ aaaaaaa Top commit");
+        assert_eq!(lines[0], " …y-long-login-3 ↑2 aaaaaaa Top commit");
         assert_eq!(lines[1], "                    bbbbbbb Middle commit");
         assert_eq!(lines[2], " short              ccccccc Bottom commit");
     }
@@ -183,7 +189,7 @@ mod tests {
     #[test]
     fn selected_branch_shows_in_full_over_the_commit_without_shifting_rows() {
         let lines = draw(Some(Cursor { row: 0, on_branch: true }));
-        assert_eq!(lines[0], " huijbers/feature/very-long-login-3 ⟳t");
+        assert_eq!(lines[0], " huijbers/feature/very-long-login-3 ↑2");
         assert_eq!(lines[1..], draw(None)[1..]);
     }
 

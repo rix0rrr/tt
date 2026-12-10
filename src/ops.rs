@@ -37,7 +37,11 @@ impl Layout {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
-    Restack,
+    /// Replay stale branches onto their parents: all of them, or only up to and
+    /// including `upto`, which is then checked out.
+    Restack {
+        upto: Option<String>,
+    },
     MoveCommit {
         sha: String,
         up: bool,
@@ -104,6 +108,8 @@ pub struct Plan {
     pub stack: Stack,
     /// git will open the user's editor.
     pub interactive: bool,
+    /// Branch to end on instead of the one checked out before.
+    pub checkout: Option<String>,
 }
 
 /// Branch name and its (todo command, sha) lines, bottom to top.
@@ -257,43 +263,43 @@ pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
             p.rename = Some((name.clone(), to.clone()));
             return Ok(p);
         }
-        Op::Restack => {
+        Op::Restack { upto } => {
             let first = layout.first_stale().context("nothing to restack")?;
-            // Replay each branch's own commits; stale history below them is left behind.
-            let unchanged = seq[..first].to_vec();
-            let mut p = emit(
-                stack,
-                &Layout {
-                    onto: layout.onto.clone(),
-                    branches: layout.branches[..first].to_vec(),
-                },
-                unchanged,
-                false,
-            );
+            let end = match upto {
+                Some(name) => branch_index(&seq, name)? + 1,
+                None => n,
+            };
+            if end <= first {
+                bail!("that branch does not need a restack");
+            }
+            // Replay each branch's own commits; stale history below them is left
+            // behind. Branches from `end` up keep their base and stay stale.
             let onto = if first == 0 {
                 layout.onto.clone()
             } else {
                 layout.branches[first - 1].tip.clone()
             };
+            let mut p = Plan {
+                stack: stack.clone(),
+                checkout: upto.clone(),
+                ..Default::default()
+            };
             let mut todo = String::new();
-            for (i, (name, cs)) in seq.iter().enumerate().skip(first) {
-                p.stack.branches.push(Branch {
-                    name: name.clone(),
-                    base: String::new(),
-                });
+            for (i, (name, cs)) in seq.iter().enumerate().take(end).skip(first) {
+                p.stack.branches[i].base = String::new();
                 cs.iter().for_each(|(_, sha)| todo += &format!("pick {sha}\n"));
-                if i + 1 < n {
+                if i + 1 < end {
                     todo += &format!("update-ref refs/heads/{name}\n");
                 }
             }
             if todo.lines().any(|l| l.starts_with("pick")) {
                 p.rebase = Some(RebasePlan {
                     onto,
-                    branch: seq[n - 1].0.clone(),
+                    branch: seq[end - 1].0.clone(),
                     todo,
                 });
             } else {
-                p.refs = seq[first..].iter().map(|(name, _)| (name.clone(), Some(onto.clone()))).collect();
+                p.refs = seq[first..end].iter().map(|(name, _)| (name.clone(), Some(onto.clone()))).collect();
             }
             return Ok(p);
         }
@@ -484,6 +490,9 @@ pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
 
     let Some(rb) = &plan.rebase else {
         state::save_stack(git, &plan.stack, prev)?;
+        if let Some(b) = &plan.checkout {
+            git.run(&["checkout", "--quiet", b])?;
+        }
         return Ok(Outcome::Done);
     };
     let todo = git.common_dir()?.join("tt").join("todo");
@@ -502,6 +511,7 @@ pub fn execute(git: &Git, prev: &Stack, plan: &Plan) -> Result<Outcome> {
         "op.json",
         &PendingOp {
             original_branch: current,
+            on_success: plan.checkout.clone(),
             rebased_tip_before: git.branch_tip(&rb.branch).unwrap_or_default(),
             rebased_branch: rb.branch.clone(),
             prev: prev.clone(),
@@ -544,7 +554,11 @@ pub fn finish_pending(git: &Git) -> Result<Option<&'static str>> {
     if !aborted {
         state::save_stack(git, &op.next, &op.prev)?;
     }
-    if let Some(b) = &op.original_branch
+    let land_on = match (&op.on_success, aborted) {
+        (Some(b), false) => Some(b),
+        _ => op.original_branch.as_ref(),
+    };
+    if let Some(b) = land_on
         && git.current_branch().as_ref() != Some(b)
         && git.branch_tip(b).is_some()
     {
@@ -761,7 +775,7 @@ mod tests {
     fn restack_replays_only_each_branchs_own_commits() {
         let (s, mut l) = fixture();
         l.branches[0].tip = "a2x".into(); // `a` was amended; `b` still sits on a2
-        let p = plan(&s, &l, &Op::Restack).unwrap();
+        let p = plan(&s, &l, &Op::Restack { upto: None }).unwrap();
         let rb = p.rebase.unwrap();
         assert_eq!((rb.onto.as_str(), rb.todo.as_str()), ("a2x", "pick b1\npick b2\n"));
         assert_eq!(p.stack.branches[0].base, "t");
@@ -769,6 +783,28 @@ mod tests {
             plan(&s, &l, &Op::Drop { sha: "b1".into() }).is_err(),
             "other ops need a restacked stack"
         );
+    }
+
+    #[test]
+    fn restack_up_to_a_branch_leaves_the_rest_stale() {
+        let (mut s, mut l) = fixture();
+        s.branches.push(Branch {
+            name: "c".into(),
+            base: "b2".into(),
+        });
+        l.branches.push(LBranch {
+            name: "c".into(),
+            base: "b2".into(),
+            tip: "c1".into(),
+            commits: vec!["c1".into()],
+        });
+        l.branches[0].tip = "a2x".into();
+        let p = plan(&s, &l, &Op::Restack { upto: Some("b".into()) }).unwrap();
+        let rb = p.rebase.unwrap();
+        assert_eq!((rb.branch.as_str(), rb.todo.as_str()), ("b", "pick b1\npick b2\n"));
+        assert_eq!(p.checkout.as_deref(), Some("b"));
+        assert_eq!(p.stack.branches[2].base, "b2", "c keeps its old base and stays stale");
+        assert!(plan(&s, &l, &Op::Restack { upto: Some("a".into()) }).is_err());
     }
 
     #[test]

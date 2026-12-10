@@ -68,12 +68,14 @@ const HELP: &[&str] = &[
     "w        reword commit   d       drop commit / remove branch from stack",
     "b        add branch at commit    a  add existing branch to stack",
     "n        rename branch   D       delete unpushed or gone branch",
-    "c        check out branch        f  fetch",
+    "c        check out branch (restacking up to it if needed)   f  fetch",
     "S        submit to forge I       take the forge's stack",
     "r        reload          q Esc   quit / close",
     "",
     "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage",
-    "Markers:  ⟳ needs restack  ↑ ↓ ahead/behind  ⇅ diverged  ✗ upstream gone",
+    "Markers:  ↑ ↓ ahead/behind  ⇅ diverged  ✗ upstream gone",
+    "Branches above the `needs restack` line are stale. Checking one out (c)",
+    "restacks up to it first.",
 ];
 
 pub struct App {
@@ -210,6 +212,38 @@ impl App {
         } else {
             self.cursor.row.saturating_sub(1)
         };
+        // The restack line is not selectable: step over it.
+        let on_line = |app: &App| app.row().is_some_and(|r| r.kind == Kind::RestackLine);
+        if on_line(self) {
+            self.cursor.row = if down {
+                (self.cursor.row + 1).min(last)
+            } else {
+                self.cursor.row.saturating_sub(1)
+            };
+        }
+    }
+
+    /// Check out a branch. One above the restack line is restacked first, up to
+    /// and including itself, so that you never land on stale history.
+    fn checkout(&mut self, name: String, screen: &mut dyn Screen) -> Result<()> {
+        let stale = self.view.readonly.is_none()
+            && match (&self.view.stack, &self.view.layout) {
+                (Some(s), Some(l)) => matches!((s.index_of(&name), l.first_stale()), (Some(i), Some(first)) if i >= first),
+                _ => false,
+            };
+        if stale && self.git.is_clean() {
+            self.run_op(Op::Restack { upto: Some(name.clone()) }, screen);
+            if self.msg.starts_with("done") {
+                self.msg = format!("restacked up to {name} (u to undo)");
+            }
+            return Ok(());
+        }
+        self.git.run(&["checkout", "--quiet", &name])?;
+        self.reload();
+        if stale {
+            self.msg = format!("checked out {name} without restacking it: there are uncommitted changes");
+        }
+        Ok(())
     }
 
     fn open_explorer(&mut self) {
@@ -436,8 +470,7 @@ impl App {
                     .context("select a row with a branch")?
                     .name
                     .clone();
-                self.git.run(&["checkout", "--quiet", &name])?;
-                self.reload();
+                self.checkout(name, screen)?;
             }
             'J' | 'K' => {
                 let up = c == 'K';
@@ -472,7 +505,7 @@ impl App {
                 },
                 screen,
             ),
-            'R' => self.run_op(Op::Restack, screen),
+            'R' => self.run_op(Op::Restack { upto: None }, screen),
             's' => self.run_op(Op::Squash { sha: self.sel_commit()? }, screen),
             'w' => self.run_op(Op::Reword { sha: self.sel_commit()? }, screen),
             'u' => {
@@ -595,8 +628,9 @@ impl App {
                 'q' | '\x1b' => self.quit = true,
                 '\n' => self.try_or_msg(|app| {
                     let name = app.row().and_then(|r| r.label.as_ref()).context("no branch selected")?.name.clone();
-                    app.git.run(&["checkout", "--quiet", &name])?;
-                    app.quit = true;
+                    app.checkout(name.clone(), screen)?;
+                    // Stay only if nothing happened, so the reason can be read.
+                    app.quit = app.view.head_branch.as_ref() == Some(&name) || app.view.rebase.is_some();
                     Ok(())
                 }),
                 _ => {}
@@ -754,5 +788,9 @@ pub fn run(git: Git, forge: Box<dyn Forge>, mode: Mode) -> Result<()> {
         Ok(())
     })();
     ratatui::restore();
+    // `tt m` exits right after acting: say what happened where it can be read.
+    if mode == Mode::Move && !app.msg.is_empty() {
+        eprintln!("tt: {}", app.msg);
+    }
     result
 }

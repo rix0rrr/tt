@@ -42,7 +42,7 @@ tests/app.rs        key sequences against `App`, rendered to a buffer
 - [x] `state.rs`: load/save `state.json`; reconcile (DESIGN §3).
 - [x] `forge/github.rs` import; inference from history (DESIGN §4).
 - [x] `model.rs`: rows for commits, labels, working copy and staged rows,
-      markers (needs restack, ahead/behind, diverged, gone).
+      markers (ahead/behind, diverged, gone), `needs restack` line.
 - [x] `ui/print.rs`: colored when stdout is a TTY.
 - [x] Tests: reconcile cases (clean stack, amended middle branch, external
       rebase, deleted branch); row list for HEAD mid-stack with a dirty tree.

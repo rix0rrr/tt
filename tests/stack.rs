@@ -28,6 +28,16 @@ fn sha_of(r: &Repo, subject: &str) -> String {
     r.g(&["log", "--all", "--format=%H", &format!("--grep=^{subject}$"), "-1"])
 }
 
+/// Branches above the "needs restack" line, top first.
+fn stale(v: &View) -> Vec<String> {
+    let line = v.rows.iter().position(|r| r.kind == Kind::RestackLine).unwrap_or(0);
+    v.rows[..line]
+        .iter()
+        .filter_map(|r| r.label.as_ref())
+        .map(|l| l.name.clone())
+        .collect()
+}
+
 fn labels(v: &View) -> Vec<(String, String)> {
     v.rows
         .iter()
@@ -55,28 +65,20 @@ fn infers_the_stack_from_history_and_shows_worktree_rows_mid_stack() {
         })
         .collect();
     assert_eq!(kinds, ["c", "wc1", "staged1", "b", "a", "root"]);
-    assert!(labels(&v).iter().all(|(_, m)| m.is_empty()));
+    assert!(stale(&v).is_empty());
 }
 
 #[test]
 fn commit_in_the_middle_marks_upper_branches_and_restack_fixes_them() {
     let r = stack3("a");
     r.commit("a2.txt", "x\n", "a2");
-    assert_eq!(
-        labels(&view(&r)),
-        [
-            ("c".into(), "".into()),
-            ("b".into(), "⟳".into()),
-            ("a".into(), "".into()),
-            ("main".into(), "".into())
-        ]
-    );
+    assert_eq!(stale(&view(&r)), ["c", "b"]);
 
-    assert_eq!(run(&r, Op::Restack), Outcome::Done);
+    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::Done);
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
     assert_eq!(r.subjects("main..b"), ["a", "a2", "b"]);
     assert_eq!(r.git.current_branch().unwrap(), "a", "returns to the original branch");
-    assert!(labels(&view(&r)).iter().all(|(_, m)| m.is_empty()));
+    assert!(stale(&view(&r)).is_empty());
 }
 
 #[test]
@@ -85,7 +87,7 @@ fn external_rebase_is_absorbed() {
     r.commit("a2.txt", "x\n", "a2");
     view(&r);
     r.g(&["rebase", "-q", "--update-refs", "a", "c"]);
-    assert!(labels(&view(&r)).iter().all(|(_, m)| m.is_empty()));
+    assert!(stale(&view(&r)).is_empty());
 }
 
 #[test]
@@ -95,7 +97,7 @@ fn stopped_rebase_is_shown_and_followed_to_the_end() {
     r.commit("a.txt", "from b\n", "b edits a");
     r.g(&["checkout", "-q", "a"]);
     r.commit("a.txt", "from a\n", "a2");
-    assert_eq!(run(&r, Op::Restack), Outcome::RebaseStopped);
+    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::RebaseStopped);
 
     let v = view(&r);
     let rb = v.rebase.as_ref().unwrap();
@@ -145,7 +147,7 @@ fn stopped_rebase_is_shown_and_followed_to_the_end() {
     assert!(v.rebase.is_none());
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "b edits a", "c"]);
     assert_eq!(r.git.current_branch().unwrap(), "a");
-    assert!(labels(&v).iter().all(|(_, m)| m.is_empty()));
+    assert!(stale(&v).is_empty());
 }
 
 #[test]
@@ -156,12 +158,12 @@ fn aborted_rebase_changes_nothing() {
     r.g(&["checkout", "-q", "a"]);
     r.commit("a.txt", "from a\n", "a2");
     let before = r.g(&["rev-parse", "c"]);
-    assert_eq!(run(&r, Op::Restack), Outcome::RebaseStopped);
+    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::RebaseStopped);
     r.g(&["rebase", "--abort"]);
     let v = view(&r);
     assert_eq!(r.g(&["rev-parse", "c"]), before);
     assert_eq!(r.git.current_branch().unwrap(), "a");
-    assert_eq!(labels(&v)[1], ("b".into(), "⟳".into()));
+    assert_eq!(stale(&v), ["c", "b"]);
 }
 
 #[test]
@@ -212,7 +214,7 @@ fn move_commit_branch_and_label() {
         },
     );
     assert_eq!(r.subjects("main..c"), ["c", "b"]);
-    assert!(labels(&view(&r)).iter().all(|(_, m)| m.is_empty()));
+    assert!(stale(&view(&r)).is_empty());
 }
 
 #[test]
@@ -255,8 +257,8 @@ fn deleted_lower_branch_restacks_without_its_commits() {
     r.g(&["checkout", "-q", "c"]);
     view(&r);
     run(&r, Op::DeleteGone { name: "a".into() });
-    assert_eq!(labels(&view(&r))[1], ("b".into(), "⟳".into()));
-    run(&r, Op::Restack);
+    assert_eq!(stale(&view(&r)), ["c", "b"]);
+    run(&r, Op::Restack { upto: None });
     assert_eq!(r.subjects("main..c"), ["b", "c"]);
 }
 
@@ -304,7 +306,8 @@ fn remote_markers() {
     r.g(&["commit", "-q", "--amend", "-m", "a amended"]);
     let l = labels(&view(&r));
     assert_eq!(l[0], ("c".into(), "↑1".into()));
-    assert_eq!(l[1], ("b".into(), "⟳".into()));
+    assert_eq!(l[1], ("b".into(), "".into()));
+    assert_eq!(stale(&view(&r)), ["c", "b"]);
     assert_eq!(l[2], ("a".into(), "⇅".into()));
     assert!(view(&r).rows.iter().filter_map(|r| r.label.as_ref()).all(|l| l.pushed));
 }
@@ -316,7 +319,7 @@ fn dirty_tree_blocks_rewrites() {
     r.write("a.txt", "dirty\n");
     let v = view(&r);
     let stack = v.stack.unwrap();
-    let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack).unwrap();
+    let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: None }).unwrap();
     assert!(
         ops::execute(&r.git, &stack, &plan)
             .unwrap_err()
@@ -343,7 +346,7 @@ fn rename_delete_remove_and_add_existing() {
     assert!(r.git.branch_tip("bee").is_none());
     assert_eq!(view(&r).stack.unwrap().names(), ["a", "c"]);
     assert_eq!(r.subjects("a..c"), ["b", "c"]);
-    assert!(labels(&view(&r)).iter().all(|(_, m)| m.is_empty()));
+    assert!(stale(&view(&r)).is_empty());
 
     // Removing keeps the git branch.
     run(&r, Op::Remove { name: "a".into() });
@@ -363,7 +366,7 @@ fn rename_delete_remove_and_add_existing() {
             at: 1,
         },
     );
-    assert_eq!(labels(&view(&r))[0], ("side".into(), "⟳".into()));
-    run(&r, Op::Restack);
+    assert_eq!(stale(&view(&r)), ["side"]);
+    run(&r, Op::Restack { upto: None });
     assert_eq!(r.subjects("main..side"), ["a", "b", "c", "side"]);
 }

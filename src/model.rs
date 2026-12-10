@@ -22,6 +22,8 @@ pub enum Kind {
     EmptyBranch,
     Trunk(Commit),
     Note(String),
+    /// Everything above this row needs a restack.
+    RestackLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,7 +38,6 @@ pub struct Label {
     pub name: String,
     pub markers: String,
     pub current: bool,
-    pub needs_restack: bool,
     /// Exists on a remote: its name is locked.
     pub pushed: bool,
     pub gone: bool,
@@ -122,19 +123,14 @@ pub fn layout(stack: &Stack, snap: &Snapshot, graph: &Graph) -> Layout {
     }
 }
 
-fn markers(needs_restack: bool, gone: bool, ahead: usize, behind: usize) -> String {
-    let mut m = vec![];
-    if needs_restack {
-        m.push("⟳".to_string());
-    }
+fn markers(gone: bool, ahead: usize, behind: usize) -> String {
     match (gone, ahead, behind) {
-        (true, ..) => m.push("✗".into()),
-        (_, 0, 0) => {}
-        (_, a, 0) => m.push(format!("↑{a}")),
-        (_, 0, b) => m.push(format!("↓{b}")),
-        _ => m.push("⇅".into()),
+        (true, ..) => "✗".into(),
+        (_, 0, 0) => String::new(),
+        (_, a, 0) => format!("↑{a}"),
+        (_, 0, b) => format!("↓{b}"),
+        _ => "⇅".into(),
     }
-    m.join(" ")
 }
 
 fn insert_worktree_rows(snap: &Snapshot, rows: &mut Vec<Row>, at: usize) {
@@ -163,8 +159,6 @@ fn insert_worktree_rows(snap: &Snapshot, rows: &mut Vec<Row>, at: usize) {
 fn stack_rows(git: &Git, snap: &Snapshot, graph: &Graph, stack: &Stack, layout: &Layout, notes: Option<&mut Vec<String>>) -> Vec<Row> {
     let mut rows = vec![];
     for (i, b) in layout.branches.iter().enumerate().rev() {
-        let below_tip = if i == 0 { &layout.onto } else { &layout.branches[i - 1].tip };
-        let needs_restack = &b.base != below_tip;
         let remote = snap.remote_tip(&b.name);
         let (gone, ahead, behind) = match remote {
             Some(Some(r)) => (false, graph.ahead(&b.tip, r), graph.ahead(r, &b.tip)),
@@ -173,9 +167,8 @@ fn stack_rows(git: &Git, snap: &Snapshot, graph: &Graph, stack: &Stack, layout: 
         };
         let label = Label {
             name: b.name.clone(),
-            markers: markers(needs_restack, gone, ahead, behind),
+            markers: markers(gone, ahead, behind),
             current: snap.branch.as_deref() == Some(&b.name),
-            needs_restack,
             pushed: remote.is_some(),
             gone,
         };
@@ -211,6 +204,13 @@ fn stack_rows(git: &Git, snap: &Snapshot, graph: &Graph, stack: &Stack, layout: 
         }),
         ..Row::new(Kind::Trunk(commit(git, snap, graph, &layout.onto)))
     });
+
+    // Restacking replays the lowest stale branch and everything above it.
+    if let Some(first) = layout.first_stale() {
+        let below = first.checked_sub(1);
+        let at = rows.iter().position(|r| r.branch == below).unwrap_or(rows.len());
+        rows.insert(at, Row::new(Kind::RestackLine));
+    }
 
     let Some(notes) = notes else { return rows };
     let at = match &snap.branch {

@@ -52,6 +52,9 @@ pub struct Undo {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct PendingOp {
     pub original_branch: Option<String>,
+    /// Branch to check out instead when the rebase completes.
+    #[serde(default)]
+    pub on_success: Option<String>,
     pub rebased_branch: String,
     pub rebased_tip_before: String,
     pub prev: Stack,
