@@ -50,6 +50,11 @@ pub trait Forge {
     fn merged_branches(&self, _git: &Git) -> Vec<String> {
         Vec::new()
     }
+    /// The command that continues the rebase in progress, if it was started by
+    /// the forge's own tool and has to be continued through it.
+    fn continue_command(&self, _git: &Git) -> Option<Vec<String>> {
+        None
+    }
     /// Commands that publish `stack`, for display and confirmation.
     fn plan_submit(&self, git: &Git, stack: &Stack) -> Result<SubmitPlan>;
     /// Run the plan with the terminal handed over to the forge tool.

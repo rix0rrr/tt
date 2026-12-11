@@ -59,8 +59,8 @@ All four must be clean before a commit.
 - **Never lose user work.** No `reset --hard`, `checkout -f`, `clean`,
   `stash drop` or force-push outside the executor's undo path. Refuse an
   operation rather than guess.
-- **`tt` only observes a rebase it did not finish.** It never runs
-  `rebase --continue/--skip/--abort` in v1.
+- **A stopped rebase is the user's.** `tt` continues it only when the user
+  presses `c`, and never skips or aborts one.
 - Dependencies are listed in `DESIGN.md` §2. Ask before adding one.
 
 ## Testing

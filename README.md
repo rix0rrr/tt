@@ -70,6 +70,7 @@ The main keys in `tt e` (`?` lists all of them):
 | `m` | Check out the selected branch (restacking up to it first if it is stale) or commit |
 | `E` | Edit the whole stack in your editor (`git rebase -i --update-refs`) |
 | `S` | Publish: push, create missing pull requests, link the stack |
+| `c` | Continue a stopped rebase |
 | `u` | Undo the last operation |
 
 In the explorer, on the working copy and staged rows, `s` stages or unstages
@@ -88,8 +89,9 @@ the selected file or hunk.
 - **Stale branches** (above the line) do not get in the way of changes below
   the line. An operation that does reach up there restacks first, by itself.
 - **Conflicts.** If a rebase stops, `tt` shows where it stopped and what is
-  still queued. Resolve it and run `git rebase --continue` (or `--abort`)
-  in another terminal; `tt` picks up from there.
+  still queued. Resolve the conflicts and `git add` the files, then press
+  `c` to continue. Or run `git rebase --continue` (or `--abort`) in another
+  terminal; `tt` picks up from there.
 - **Pull requests.** `S` shows the commands it will run and asks first. New
   pull requests get their title and description from your commit messages,
   after you have edited them in your editor. They are created ready for

@@ -78,6 +78,8 @@ struct Repo {
     host: String,
     /// `owner/name`
     slug: String,
+    /// The git remote that points at it.
+    remote: String,
 }
 
 /// `git@github.com:o/r.git`, `https://github.com/o/r`, `ssh://git@host/o/r.git`,
@@ -92,18 +94,20 @@ fn parse_repo(url: &str) -> Option<Repo> {
     (!host.is_empty() && !owner.is_empty() && !name.is_empty()).then(|| Repo {
         host: host.to_string(),
         slug: format!("{owner}/{name}"),
+        remote: "origin".into(),
     })
 }
 
 fn repo(git: &Git, catalog: Option<&Catalog>) -> Result<Repo> {
-    if let Some(r) = catalog.and_then(|c| parse_repo(&c.repository)) {
-        return Ok(r);
-    }
     let remote = git.run(&["config", "gh-stack.remote"]).unwrap_or_else(|_| "origin".into());
+    if let Some(r) = catalog.and_then(|c| parse_repo(&c.repository)) {
+        return Ok(Repo { remote, ..r });
+    }
     let url = git
         .run(&["remote", "get-url", &remote])
         .with_context(|| format!("there is no remote named {remote}"))?;
-    parse_repo(&url).with_context(|| format!("cannot tell the GitHub repository from the remote url {url}"))
+    let parsed = parse_repo(&url).with_context(|| format!("cannot tell the GitHub repository from the remote url {url}"))?;
+    Ok(Repo { remote, ..parsed })
 }
 
 fn parse(text: &str) -> Result<Catalog> {
@@ -177,23 +181,24 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr], rep
     // with the user's own text, then let gh fix bases and link the stack.
     // (`gh stack submit` would fill new PRs with the repository's template and
     // ignore the commit messages; it leaves existing PRs' text alone.)
+    // A branch needs a pull request if it has none that is open, and none
+    // that was merged: a merged branch is finished, even where gh's catalog
+    // has not heard of the merge yet.
+    let has_pr = |b: &String| prs.iter().any(|p| &p.head_ref_name == b);
+    let pairs: Vec<(String, String)> = t
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| !has_pr(b))
+        .map(|(i, b)| (b.clone(), stack.below(i).to_string()))
+        .collect();
+    let submit = Step::Run(argv(&["gh", "stack", "submit"]));
     let publish = |before: Vec<Vec<String>>| -> Vec<Step> {
-        // A branch needs a pull request if it has none that is open, and none
-        // that was merged: a merged branch is finished, even where gh's
-        // catalog has not heard of the merge yet.
-        let has_pr = |b: &String| prs.iter().any(|p| &p.head_ref_name == b);
-        let pairs: Vec<(String, String)> = t
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| !has_pr(b))
-            .map(|(i, b)| (b.clone(), stack.below(i).to_string()))
-            .collect();
         let mut steps: Vec<Step> = before.into_iter().map(Step::Run).collect();
         steps.push(Step::Run(argv(&["gh", "stack", "push"])));
         if !pairs.is_empty() {
-            steps.push(Step::CreateRequests(pairs));
+            steps.push(Step::CreateRequests(pairs.clone()));
         }
-        steps.push(Step::Run(argv(&["gh", "stack", "submit"])));
+        steps.push(submit.clone());
         steps
     };
     let back = argv(&["git", "checkout", current]);
@@ -225,6 +230,39 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr], rep
         });
     }
 
+    // The stack on GitHub cannot be edited in the middle: it has to be
+    // dissolved and created again (docs/gh-stack.md §3).
+    //
+    // A push that makes a PR's base contain its head makes GitHub mark the PR
+    // as merged. That happens when branches swap places: a PR whose base is
+    // now above it has to be parked on trunk before the push, and a PR's base
+    // can only be changed once the stack is dissolved.
+    let parked: Vec<&Pr> = prs
+        .iter()
+        .filter(|p| p.state == "OPEN")
+        .filter(|p| matches!((stack.index_of(&p.head_ref_name), stack.index_of(&p.base_ref_name)), (Some(head), Some(base)) if base > head))
+        .collect();
+
+    if g.number != 0 && parked.is_empty() {
+        // Nothing swaps places (a branch was inserted or removed). Do all the
+        // slow work while the old stack is still up: push, and let the user
+        // write the new pull requests. Then dissolve and recreate in one go;
+        // `gh stack submit` points each PR at its new base directly.
+        let mut push = argv(&["git", "push", "--force-with-lease", "--atomic", &repo.remote]);
+        push.extend(t.iter().cloned());
+        let mut steps = vec![Step::Run(push)];
+        if !pairs.is_empty() {
+            steps.push(Step::CreateRequests(pairs.clone()));
+        }
+        steps.extend([argv(&["gh", "stack", "unstack", &g.number.to_string()]), init, back].map(Step::Run));
+        steps.push(submit);
+        return Ok(SubmitPlan {
+            steps,
+            replaces_remote: true,
+            moves_checkout: true,
+        });
+    }
+
     let mut commands = vec![];
     if g.number != 0 {
         commands.push(argv(&["gh", "stack", "unstack", &g.number.to_string()]));
@@ -234,28 +272,21 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr], rep
         commands.push(argv(&["git", "checkout", &member.branch]));
         commands.push(argv(&["gh", "stack", "unstack"]));
     }
-    // A push that makes a PR's base contain its head makes GitHub mark the PR
-    // as merged. Park every PR with a changed base on trunk; submit sets the real one.
-    for pr in prs.iter().filter(|p| p.state == "OPEN") {
-        if let Some(i) = stack.index_of(&pr.head_ref_name)
-            && pr.base_ref_name != stack.below(i)
-            && pr.base_ref_name != stack.trunk
-        {
-            let path = format!("repos/{}/pulls/{}", repo.slug, pr.number);
-            let base = format!("base={}", stack.trunk);
-            commands.push(argv(&[
-                "gh",
-                "api",
-                "--hostname",
-                &repo.host,
-                "-X",
-                "PATCH",
-                &path,
-                "-f",
-                &base,
-                "--silent",
-            ]));
-        }
+    for pr in parked {
+        let path = format!("repos/{}/pulls/{}", repo.slug, pr.number);
+        let base = format!("base={}", stack.trunk);
+        commands.push(argv(&[
+            "gh",
+            "api",
+            "--hostname",
+            &repo.host,
+            "-X",
+            "PATCH",
+            &path,
+            "-f",
+            &base,
+            "--silent",
+        ]));
     }
     commands.extend([init, back]);
     Ok(SubmitPlan {
@@ -284,6 +315,17 @@ impl Forge for GitHub {
             .filter(merged)
             .map(|b| b.branch.clone())
             .collect()
+    }
+
+    fn continue_command(&self, git: &Git) -> Option<Vec<String>> {
+        // gh keeps a journal while its own cascading rebase or modify is under
+        // way. Continuing with plain git would leave that journal behind and
+        // the rest of gh's cascade undone.
+        let dir = git.common_dir().ok()?;
+        ["rebase", "modify"]
+            .into_iter()
+            .find(|kind| dir.join(format!("gh-stack-{kind}-state")).exists())
+            .map(|kind| argv(&["gh", "stack", kind, "--continue"]))
     }
 
     fn plan_submit(&self, git: &Git, stack: &Stack) -> Result<SubmitPlan> {
@@ -612,6 +654,36 @@ mod tests {
     }
 
     #[test]
+    fn insert_keeps_the_old_stack_up_until_everything_else_is_done() {
+        let c = parse(SUBMITTED).unwrap();
+        let pr = |n, head: &str, base: &str| Pr {
+            number: n,
+            state: "OPEN".into(),
+            head_ref_name: head.into(),
+            base_ref_name: base.into(),
+        };
+        let prs = [pr(1, "a", "main"), pr(2, "b", "a")];
+        let p = plan(Some(&c), &stack(&["a", "x", "b"]), "x", &prs, &repo()).unwrap();
+        assert!(p.replaces_remote);
+        let steps: Vec<String> = p.steps.iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            steps,
+            [
+                "git push --force-with-lease --atomic origin a x b",
+                "(open your editor, then create a pull request) for: x",
+                "gh stack unstack 4",
+                "gh stack init --base main a x b",
+                "git checkout x",
+                "gh stack submit",
+            ]
+        );
+        assert!(
+            !steps.iter().any(|s| s.contains("PATCH")),
+            "no pull request is pointed at trunk for an insert"
+        );
+    }
+
+    #[test]
     fn structural_change_to_unsubmitted_stack_unstacks_locally() {
         let c = parse(LOCAL_ONLY).unwrap();
         let p = plan(Some(&c), &stack(&["a", "x", "b"]), "x", &[], &repo()).unwrap();
@@ -663,6 +735,7 @@ mod tests {
             Some(Repo {
                 host: host.into(),
                 slug: slug.into(),
+                remote: "origin".into(),
             })
         };
         assert_eq!(parse_repo("github.com:aws/aws-cdk"), r("github.com", "aws/aws-cdk"));

@@ -126,7 +126,28 @@ branches of the gh stack that shares branches with `T`:
 | `G` does not exist | `gh stack init --base <trunk> T…`, restore checkout, *publish* | [exp] |
 | `G == T` (restack, moved commits, shifted labels) | *publish* | [exp] |
 | `T` is `G` plus branches on top | check out top of `G`, `gh stack add b` for each, restore checkout, *publish* (appends to the same GitHub stack) | [exp] |
-| Anything else (insert, reorder, remove, rename) | 1. `gh stack unstack <number>` (or, if `G` was never submitted, `gh stack unstack` from a branch of `G`) 2. retarget to trunk every open PR whose base is not the branch below it in `T` 3. `gh stack init --base <trunk> T…`, restore checkout 4. *publish* | insert [exp], reorder [exp]; never-submitted `G`, remove and rename not tested |
+| A branch inserted or removed, nothing swapping places, `G` on GitHub | 1. `git push --force-with-lease --atomic <remote> T…` 2. create the missing PRs (§5) 3. `gh stack unstack <number>` 4. `gh stack init --base <trunk> T…`, restore checkout 5. `gh stack submit` | insert [exp]; remove not tested |
+| Branches swapping places (reorder), `G` on GitHub | 1. `gh stack unstack <number>` 2. point at trunk every open PR whose base branch is now above it 3. `gh stack init --base <trunk> T…`, restore checkout 4. *publish* | [exp] |
+| Any structural change, `G` never submitted | `gh stack unstack` from a branch of `G`, `gh stack init --base <trunk> T…`, restore checkout, *publish* | not tested |
+
+Why two sequences for a stack that is on GitHub. The stack has to be replaced
+either way (§3), which gives it a new number, but how long it is gone and
+what else happens differs:
+
+- **Insert or remove.** No PR's base ends up above its head, so pushing is
+  safe while the old stack is intact, and a new PR can be created next to
+  it. All the slow work (the push, writing PR text in the editor) happens
+  first; the stack is then missing only between `unstack` and `submit`,
+  seconds apart. `submit` points the PR above an inserted branch straight at
+  it ("Updated base branch for PR #16 to tti-mid"); no PR is pointed at
+  trunk in between, which in a repository with code owners and CI on trunk
+  would request reviews and start builds. [exp: stack #18 [15,16,17], branch
+  inserted after 15, new PR #19 created while #18 still existed, result
+  stack #20 [15,19,16,17], all PRs open]
+- **Reorder.** Pushing first would make a PR's base contain its head, and
+  GitHub would mark it merged. Its base has to be moved away before the
+  push, and bases can only be changed once the stack is dissolved. So here
+  the stack is dissolved first.
 
 tt keeps no copy of a stack that gh manages: it reads the catalog on every
 load (trunk, unmerged branches in order). See `DESIGN.md` §4.

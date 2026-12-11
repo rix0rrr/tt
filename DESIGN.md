@@ -187,9 +187,13 @@ by running `gh stack` commands.
      because gh repairs its own base shas);
   3. `T` extends `G` at the top: `gh stack add` for each new branch, then
      `gh stack submit`;
-  4. otherwise: `gh stack unstack`, retarget affected PRs to trunk,
-     `gh stack init`, `gh stack submit`. This replaces the stack on GitHub,
-     so it needs confirmation.
+  4. otherwise the stack on GitHub has to be replaced, because GitHub can
+     only append to a stack. This needs confirmation. For an inserted or
+     removed branch: push, create the new pull requests, and only then
+     `gh stack unstack`, `gh stack init`, `gh stack submit`, so that the
+     stack is gone for seconds and no pull request is pointed at trunk on
+     the way. For branches that swap places: `gh stack unstack` first, point
+     the affected pull requests at trunk, then `gh stack init` and publish.
   Each sequence ends with the same three steps: `gh stack push`, create
   the missing pull requests, `gh stack submit`.
 - **Which branches get a new pull request** is decided when the plan is
@@ -301,8 +305,14 @@ shows the rebase instead of branch tips: commits already applied (from
 the upcoming queue (from `git-rebase-todo`), with `update-ref` lines drawn as
 branch labels. The working copy and staged rows sit on the stopped commit.
 Below the rebase, the untouched lower part of the stack is shown as usual.
-Every commit is explorable. All mutating keys are disabled; the user
-resolves and continues in another terminal, and `tt` follows.
+Every commit is explorable. Keys that change the stack are disabled. The
+user resolves the conflicts (and `git add`s the files) in an editor or
+another terminal; then either continues there, and `tt` follows, or presses
+`c`. `c` hands the terminal to `git rebase --continue`, or, if the rebase
+was started by the forge's own tool (`gh stack rebase`, `gh stack modify`),
+to that tool's continue command, because it has more steps queued than git
+knows about (`Forge::continue_command`). `tt` does not skip or abort a
+rebase.
 
 ### Refresh
 
@@ -478,6 +488,7 @@ again (best effort) and `op.json` is deleted.
 | `q` `Esc` | Quit | Close explorer |
 | `J` `K` | Move selected commit or branch down/up | — |
 | `[` `]` | Shift selected branch label down/up | — |
+| `c` | Continue a stopped rebase | Same (closes the explorer) |
 | `R` | Restack | Restack (closes the explorer) |
 | `B` | Rebase the stack onto local trunk's tip, and restack | Same (closes the explorer) |
 | `s` | Squash commit into the one below | Stage/unstage file or hunk |
@@ -496,7 +507,7 @@ again (best effort) and `op.json` is deleted.
 | `r` | Reload | Reload |
 | `?` | Help | Help |
 
-`R`, `B`, `S`, `E`, `f`, `u` and `I` act on the whole stack, so they also work
+`R`, `B`, `S`, `E`, `f`, `u`, `I` and `c` act on the whole stack, so they also work
 while the explorer is open; it closes, because they change what is on
 display. Keys that act on the selected row do not work there: the timeline
 cursor is not visible.

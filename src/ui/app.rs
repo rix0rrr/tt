@@ -76,6 +76,7 @@ const HELP: &[&str] = &[
     "R        restack: put stale branches back on the branches below them",
     "B        rebase: move the whole stack onto local trunk's tip, and restack",
     "         (does not fetch: f does that, and fast-forwards trunk)",
+    "c        continue a stopped rebase (after resolving and `git add`)",
     "u        undo last operation",
     "s        squash commit into the one below",
     "w        reword commit   d       drop commit / remove branch from stack",
@@ -87,7 +88,7 @@ const HELP: &[&str] = &[
     "r        reload          q Esc   quit / close",
     "",
     "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage.",
-    "          R B S E f u I work there too, and close it.",
+    "          R B S E f u I c work there too, and close it.",
     "",
     "Column after the branch name, compared with the pushed copy:",
     "  ↑n  n commits not pushed yet     ↓n  n commits on the remote you lack",
@@ -374,9 +375,9 @@ impl App {
         self.msg = match result {
             Ok(Outcome::Done) => "done (u to undo)".into(),
             Ok(Outcome::RebaseStopped) if restack_stopped => {
-                "the stack had to be restacked first, and that stopped: finish the rebase in another terminal, then repeat".into()
+                "the stack had to be restacked first, and that stopped: resolve the conflicts, press c, then repeat".into()
             }
-            Ok(Outcome::RebaseStopped) => "rebase stopped: resolve it in another terminal, then `git rebase --continue`".into(),
+            Ok(Outcome::RebaseStopped) => "rebase stopped: resolve the conflicts and `git add` them, then press c to continue".into(),
             Err(e) => e.to_string(),
         };
         // Keep the cursor on the branch that was acted on.
@@ -472,6 +473,38 @@ impl App {
                 err.lines().next().map(|l| format!(": {l}")).unwrap_or_default()
             ),
         }
+    }
+
+    /// Continue the rebase that is stopped, with the terminal handed over:
+    /// git may open the editor for a commit message, and says what is still
+    /// unresolved if it cannot go on.
+    fn continue_rebase(&mut self, screen: &mut dyn Screen) -> Result<()> {
+        if self.view.rebase.is_none() {
+            bail!("no rebase is in progress");
+        }
+        screen.suspend();
+        let ran = match self.forge.continue_command(&self.git) {
+            // Started by the forge's tool: it has more to do than git knows.
+            Some(argv) => std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .current_dir(&self.git.dir)
+                .status()
+                .map(|s| s.success())
+                .map_err(Into::into),
+            None => self.git.visible(&["rebase", "--continue"], &[]).map(|(ok, _)| ok),
+        };
+        if !matches!(ran, Ok(true)) {
+            screen.pause();
+        }
+        screen.resume();
+        self.reload();
+        ran?;
+        self.msg = match &self.view.rebase {
+            None => "rebase finished".into(),
+            Some(rb) if rb.conflicts.is_empty() => "the rebase is not finished yet: press c again".into(),
+            Some(_) => "still stopped: resolve the conflicts and `git add` them, then press c".into(),
+        };
+        Ok(())
     }
 
     fn fetch(&mut self, screen: &mut dyn Screen) -> Result<()> {
@@ -610,6 +643,7 @@ impl App {
                 },
                 screen,
             ),
+            'c' => self.continue_rebase(screen)?,
             'R' => self.run_op(Op::Restack { upto: None, trunk: false }, screen),
             'B' => self.run_op(Op::Restack { upto: None, trunk: true }, screen),
             's' => self.run_op(Op::Squash { sha: self.sel_commit()? }, screen),
@@ -767,7 +801,7 @@ impl App {
             'q' | '\x1b' => self.explorer = None,
             // Commands for the whole stack work from here too. They change what
             // is on display, so the explorer closes.
-            'R' | 'B' | 'S' | 'E' | 'f' | 'u' | 'I' if self.mode == Mode::Edit => {
+            'R' | 'B' | 'S' | 'E' | 'f' | 'u' | 'I' | 'c' if self.mode == Mode::Edit => {
                 self.explorer = None;
                 self.try_or_msg(|app| app.timeline_key(c, screen));
             }

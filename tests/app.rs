@@ -361,3 +361,33 @@ fn capital_b_does_not_fetch() {
     assert!(r.git.is_ancestor(&theirs, "a"));
     assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
 }
+
+#[test]
+fn c_continues_a_stopped_rebase() {
+    let r = stack3("b");
+    r.g(&["config", "core.editor", "true"]); // accept commit messages as they are
+    let mut app = app(&r, Mode::Edit);
+    r.commit("a.txt", "from b\n", "b edits a");
+    r.g(&["checkout", "-q", "a"]);
+    r.commit("a.txt", "from a\n", "a2");
+    app.tick();
+    keys(&mut app, "c");
+    assert_eq!(app.msg, "no rebase is in progress");
+
+    keys(&mut app, "R");
+    assert!(app.msg.contains("press c"), "{}", app.msg);
+    assert!(screen(&mut app).iter().any(|l| l.contains("REBASE STOPPED: conflicts in a.txt")));
+
+    // Nothing resolved yet: it stays stopped and says so.
+    keys(&mut app, "c");
+    assert!(app.view.rebase.is_some());
+    assert!(app.msg.contains("still stopped"), "{}", app.msg);
+
+    r.write("a.txt", "resolved\n");
+    r.g(&["add", "a.txt"]);
+    keys(&mut app, "c");
+    assert_eq!(app.msg, "rebase finished");
+    assert!(app.view.rebase.is_none());
+    assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "b edits a", "c"]);
+    assert_eq!(r.git.current_branch().unwrap(), "a", "back on the branch the restack started from");
+}

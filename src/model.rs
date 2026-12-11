@@ -413,10 +413,13 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
     }
 
     if let Some(rb) = &view.rebase {
-        view.readonly = Some("a rebase is in progress; finish it in another terminal".into());
+        view.readonly = Some("a rebase is in progress: resolve the conflicts, then press c to continue".into());
         view.notes.push(match rb.conflicts.is_empty() {
-            true => "REBASE IN PROGRESS: run `git rebase --continue` in another terminal".into(),
-            false => format!("REBASE STOPPED: conflicts in {}", rb.conflicts.join(", ")),
+            true => "REBASE IN PROGRESS: nothing left to resolve. c continues it.".into(),
+            false => format!(
+                "REBASE STOPPED: conflicts in {}. Resolve and `git add` them, then c continues.",
+                rb.conflicts.join(", ")
+            ),
         });
         if state::load_json::<state::PendingOp>(git, "op.json")?.is_some_and(|op| op.stash.is_some()) {
             view.notes
