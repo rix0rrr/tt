@@ -59,7 +59,7 @@ fn edit_mode_restacks_moves_and_adds_a_branch() {
             .position(|l| l.contains(text))
             .unwrap_or_else(|| panic!("{text} not in {s:#?}"))
     };
-    assert!(row(" b ") < row("─(needs restack)─") && row("─(needs restack)─") < row("a2"));
+    assert!(row(" b ") < row("─(needs restack: R)─") && row("─(needs restack: R)─") < row("a2"));
 
     keys(&mut app, "R");
     assert_eq!(app.msg, "done (u to undo)");
@@ -134,7 +134,7 @@ fn moving_to_a_stale_branch_restacks_up_to_it() {
     r.write("root.txt", "staged\n");
     r.g(&["add", "root.txt"]);
     let mut again = app(&r, Mode::Move);
-    assert!(screen(&mut again).iter().any(|l| l.contains("─(needs restack)─")));
+    assert!(screen(&mut again).iter().any(|l| l.contains("─(needs restack: R)─")));
     keys(&mut again, "k\n");
     assert_eq!(r.git.current_branch().unwrap(), "c");
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
@@ -327,33 +327,41 @@ fn capital_b_rebases_onto_trunk_and_shows_the_line_until_then() {
             .position(|l| l.contains(text))
             .unwrap_or_else(|| panic!("{text} not in {s:#?}"))
     };
-    assert!(row(" a ") < row("─(needs rebase)─") && row("─(needs rebase)─") < row("someone else's change"));
+    assert!(row(" a ") < row("─(needs rebase: B)─") && row("─(needs rebase: B)─") < row("someone else's change"));
 
     keys(&mut app, "R");
     assert_eq!(app.msg, "nothing to restack");
-    keys(&mut app, "B"); // no remote here, so no fetch
+    keys(&mut app, "B");
     assert_eq!(app.msg, "done (u to undo)");
     assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
     assert!(!screen(&mut app).iter().any(|l| l.contains("needs rebase")));
 }
 
 #[test]
-fn capital_b_fetches_the_latest_trunk_first() {
+fn capital_b_does_not_fetch() {
     let r = stack3("a");
     let _origin = r.with_origin();
     // Someone pushes to main; this clone has not fetched it.
+    let main_before = r.g(&["rev-parse", "main"]);
     r.g(&["checkout", "-q", "-b", "elsewhere", "main"]);
     let theirs = r.commit("other.txt", "x\n", "pushed by someone else");
     r.g(&["push", "-q", "origin", "elsewhere:main"]);
     r.g(&["checkout", "-q", "a"]);
     r.g(&["branch", "-q", "-D", "elsewhere"]);
-    assert_ne!(r.g(&["rev-parse", "main"]), theirs);
+    r.g(&["update-ref", "refs/remotes/origin/main", &main_before]); // pushing updated it; undo that
 
     let mut app = app(&r, Mode::Edit);
-    assert!(!screen(&mut app).iter().any(|l| l.contains("needs rebase")), "tt cannot know yet");
+    keys(&mut app, "B");
+    assert!(app.msg.contains("already on the tip of main"), "{}", app.msg);
+    assert_eq!(r.g(&["rev-parse", "main"]), main_before, "B left trunk alone");
+    assert_eq!(r.g(&["rev-parse", "origin/main"]), main_before, "and did not fetch");
+
+    // Fetching is its own key; then B has something to do.
+    keys(&mut app, "f");
+    assert_eq!(r.g(&["rev-parse", "main"]), theirs);
+    assert!(screen(&mut app).iter().any(|l| l.contains("─(needs rebase: B)─")));
     keys(&mut app, "B");
     assert_eq!(app.msg, "done (u to undo)");
-    assert_eq!(r.g(&["rev-parse", "main"]), theirs, "local trunk was fast-forwarded");
-    assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
     assert!(r.git.is_ancestor(&theirs, "a"));
+    assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
 }

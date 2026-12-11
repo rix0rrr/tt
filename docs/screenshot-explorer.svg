@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="898" height="420" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">
 <rect width="100%" height="100%" rx="8" fill="#1e1e1e"/>
-<text x="20.4" y="25.5" fill="#767676" textLength="260.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">8605529  Sam Rivera, 2026-12-11</text>
+<text x="20.4" y="25.5" fill="#767676" textLength="260.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">22598fb  Sam Rivera, 2026-12-11</text>
 <text x="20.4" y="43.5" fill="#d4d4d4" textLength="210.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve" font-weight="bold">Retry idempotent requests</text>
 <text x="12.0" y="79.5" fill="#d4d4d4" textLength="562.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> A GET, PUT or DELETE that fails with a connection error is safe to</text>
 <text x="12.0" y="97.5" fill="#d4d4d4" textLength="411.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> send again. POST is not, so it is never retried.</text>

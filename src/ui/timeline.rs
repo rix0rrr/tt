@@ -133,9 +133,9 @@ pub fn render(view: &View, cursor: Option<Cursor>, links: bool, area: Rect, buf:
         if row.kind.is_line() {
             // The words start where the commit column does.
             let words = if row.kind == Kind::RebaseLine {
-                "(needs rebase)"
+                "(needs rebase: B)"
             } else {
-                "(needs restack)"
+                "(needs restack: R)"
             };
             let rule = "─".repeat(area.width as usize);
             let line = format!("{}{words}{rule}", "─".repeat((commit_x - area.x) as usize));

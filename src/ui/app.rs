@@ -74,7 +74,8 @@ const HELP: &[&str] = &[
     "J K      move the selected commit or branch down / up",
     "[ ]      shift the selected branch label down / up",
     "R        restack: put stale branches back on the branches below them",
-    "B        rebase: fetch, move the whole stack onto the latest trunk, restack",
+    "B        rebase: move the whole stack onto local trunk's tip, and restack",
+    "         (does not fetch: f does that, and fast-forwards trunk)",
     "u        undo last operation",
     "s        squash commit into the one below",
     "w        reword commit   d       drop commit / remove branch from stack",
@@ -96,7 +97,7 @@ const HELP: &[&str] = &[
     "[PR] after a title links to the pull request (in terminals with hyperlinks).",
     "Branches above the `needs restack` line are stale. An operation that",
     "reaches up there restacks first.",
-    "`needs rebase` above trunk: the stack is not on trunk's tip. B fixes it.",
+    "`needs rebase` above trunk: the stack is not on local trunk's tip.",
 ];
 
 pub struct App {
@@ -609,13 +610,7 @@ impl App {
                 screen,
             ),
             'R' => self.run_op(Op::Restack { upto: None, trunk: false }, screen),
-            'B' => {
-                // Onto the *latest* trunk: get it first, where there is a remote.
-                if !self.git.run(&["remote"])?.is_empty() {
-                    self.fetch(screen)?;
-                }
-                self.run_op(Op::Restack { upto: None, trunk: true }, screen);
-            }
+            'B' => self.run_op(Op::Restack { upto: None, trunk: true }, screen),
             's' => self.run_op(Op::Squash { sha: self.sel_commit()? }, screen),
             'w' => self.run_op(Op::Reword { sha: self.sel_commit()? }, screen),
             'u' => {
