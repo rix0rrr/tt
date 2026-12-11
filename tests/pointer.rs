@@ -248,3 +248,35 @@ fn merged_branch_whose_commits_are_still_here_is_shown_grayed() {
     r.g(&["branch", "-D", "a"]);
     assert!(view(&r).rows.iter().all(|r| r.label.as_ref().is_none_or(|l| !l.merged)));
 }
+
+#[test]
+fn needs_rebase_shows_once_trunk_has_what_a_merged_branch_carried() {
+    use tt::model::Kind;
+    let needs_rebase = |v: &View| v.rows.iter().any(|r| r.kind == Kind::RebaseLine);
+    let r = stack3("c");
+    // `a` has a second commit that never made it into its pull request.
+    r.g(&["checkout", "-q", "a"]);
+    r.commit("extra.txt", "x\n", "a-extra");
+    r.g(&["rebase", "-q", "--update-refs", "a", "c"]);
+    // The pull request of `a` was squash-merged; gh knows, local main does not yet.
+    gh_stack(&r, &[("a", true), ("b", false), ("c", false)]);
+    let v = view(&r);
+    assert_eq!(names(&v), ["b", "c"]);
+    assert!(!needs_rebase(&v), "nothing to rebase onto yet");
+
+    // Trunk catches up (as after a fetch).
+    r.g(&["checkout", "-q", "main"]);
+    r.commit("a.txt", "a\n", "a (#1)");
+    r.g(&["checkout", "-q", "c"]);
+    let v = view(&r);
+    assert!(needs_rebase(&v));
+
+    let stack = v.stack.unwrap();
+    let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: None, trunk: true }).unwrap();
+    ops::execute(&r.git, github().as_ref(), &stack, &plan).unwrap();
+    // The merged commit is gone because trunk has it; the one that was never merged stays.
+    assert_eq!(r.subjects("main..c"), ["a-extra", "b", "c"]);
+    let v = view(&r);
+    assert!(!needs_rebase(&v));
+    assert!(v.rows.iter().all(|r| r.label.as_ref().is_none_or(|l| !l.merged)));
+}

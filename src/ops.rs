@@ -20,6 +20,10 @@ pub struct Layout {
     /// Tip of trunk.
     pub onto: String,
     pub branches: Vec<LBranch>,
+    /// Commits between trunk and the bottom branch's base, bottom to top:
+    /// what is left of branches that used to be under the stack. Empty when
+    /// the stack sits on a trunk commit.
+    pub leftovers: Vec<String>,
 }
 
 impl Layout {
@@ -341,6 +345,13 @@ pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
                 ..Default::default()
             };
             let mut todo = String::new();
+            if *trunk && first == 0 {
+                // Moving onto trunk: replay what is left of removed branches
+                // too, instead of assuming trunk has all of it. The rebase
+                // drops every commit whose change trunk already contains, and
+                // keeps the ones that were never merged.
+                layout.leftovers.iter().for_each(|sha| todo += &format!("pick {sha}\n"));
+            }
             for (i, (name, cs)) in seq.iter().enumerate().take(end).skip(first) {
                 p.stack.branches[i].base = String::new();
                 cs.iter().for_each(|(_, sha)| todo += &format!("pick {sha}\n"));
@@ -403,6 +414,7 @@ pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
         let lower_layout = Layout {
             onto: layout.onto.clone(),
             branches: layout.branches[..first].to_vec(),
+            leftovers: layout.leftovers.clone(),
         };
         let Ok(mut p) = plan(&lower_stack, &lower_layout, op) else {
             bail!(RESTACK_FIRST);
@@ -670,7 +682,10 @@ fn apply(git: &Git, forge: &dyn Forge, prev: &Stack, plan: &Plan, current: Optio
     )?;
     // git appends the todo file's path to this command.
     let editor = format!("cp '{}'", todo.display().to_string().replace('\'', r"'\''"));
-    let args = ["rebase", "-i", "--onto", &rb.onto, &rb.onto, &rb.branch];
+    // `--empty=drop`: a commit whose change trunk already has (a squash-merged
+    // branch being replayed) is left out. Interactive rebases stop on those
+    // by default.
+    let args = ["rebase", "-i", "--empty=drop", "--onto", &rb.onto, &rb.onto, &rb.branch];
     let sequence = ("GIT_SEQUENCE_EDITOR", editor.as_str());
     let (ok, err) = if rb.todo.is_empty() {
         // The user's own editor, on git's own todo list for the whole stack.
@@ -799,6 +814,7 @@ mod tests {
         let layout = Layout {
             onto: "t".into(),
             branches: vec![b("a", "t", &["a1", "a2"]), b("b", "a2", &["b1", "b2"])],
+            leftovers: vec![],
         };
         let stack = Stack {
             trunk: "main".into(),
@@ -1086,6 +1102,15 @@ mod tests {
         // With nothing to do, it says so.
         let (s, l) = fixture();
         assert!(plan(&s, &l, &Op::Restack { upto: None, trunk: true }).is_err());
+
+        // A stack sitting on what is left of a removed branch replays that too
+        // (the rebase drops what trunk already has); a plain restack does not.
+        let (s, mut l) = fixture();
+        l.onto = "t2".into();
+        l.branches[0].base = "gone2".into();
+        l.leftovers = vec!["gone1".into(), "gone2".into()];
+        let rb = plan(&s, &l, &Op::Restack { upto: None, trunk: true }).unwrap().rebase.unwrap();
+        assert!(rb.todo.starts_with("pick gone1\npick gone2\npick a1\n"), "{}", rb.todo);
     }
 
     #[test]

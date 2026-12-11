@@ -126,7 +126,13 @@ fn commit(git: &Git, snap: &Snapshot, graph: &Graph, sha: &str) -> Commit {
 
 /// Commits and tips of every branch, bottom to top.
 pub fn layout(stack: &Stack, snap: &Snapshot, graph: &Graph) -> Layout {
+    let bottom_base = stack.branches.first().map(|b| b.base.as_str()).filter(|b| !b.is_empty());
+    let mut leftovers: Vec<String> = bottom_base
+        .map(|base| graph.range("", base).into_iter().map(|(sha, ..)| sha.to_string()).collect())
+        .unwrap_or_default();
+    leftovers.reverse();
     Layout {
+        leftovers,
         onto: snap.tip(&stack.trunk).unwrap_or_default().to_string(),
         branches: stack
             .branches
@@ -266,7 +272,13 @@ fn stack_rows(
         ..Row::new(Kind::Trunk(commit(git, snap, graph, &layout.onto)))
     });
 
-    if layout.behind_trunk() {
+    // Trunk moving on is no reason to rebase by itself. The stack needs it
+    // when it carries what trunk already has: it sits on commits that are not
+    // in trunk (what is left of a merged branch that was under it), or
+    // commits of a merged branch are still inside it.
+    let on_leftovers = layout.branches.first().is_some_and(|b| graph.above_trunk(&b.base));
+    let carries_merged = rows.iter().any(|r| r.label.as_ref().is_some_and(|l| l.merged));
+    if layout.behind_trunk() && (on_leftovers || carries_merged) {
         let trunk_row = rows.len() - 1;
         rows.insert(trunk_row, Row::new(Kind::RebaseLine));
     }

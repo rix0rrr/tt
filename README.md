@@ -80,9 +80,11 @@ the selected file or hunk.
 - **Restack** stashes uncommitted changes and brings them back afterwards.
   The other history-rewriting operations ask for a clean working tree.
 - **Restack and rebase are separate.** `R` never moves the stack onto a
-  newer trunk; `B` does. When the stack is not on trunk's tip, a
-  **(needs rebase: B)** line shows above trunk. `B` uses your local trunk;
-  `f` fetches and fast-forwards it.
+  newer trunk; `B` does, onto your local trunk (`f` fetches and
+  fast-forwards it). A **(needs rebase: B)** line shows above trunk only
+  when the stack still carries commits of a branch that has been merged, not
+  every time trunk moves. Rebasing drops the commits trunk already has and
+  keeps any that were never merged.
 - **Stale branches** (above the line) do not get in the way of changes below
   the line. An operation that does reach up there restacks first, by itself.
 - **Conflicts.** If a rebase stops, `tt` shows where it stopped and what is

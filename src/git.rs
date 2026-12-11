@@ -332,6 +332,11 @@ impl Graph {
         seen
     }
 
+    /// The commit is not part of trunk's history: it sits above trunk.
+    pub fn above_trunk(&self, sha: &str) -> bool {
+        self.parents.contains_key(sha) && !self.boundary.contains(sha)
+    }
+
     /// None when the graph cannot tell (the answer lies in trunk's history).
     pub fn is_ancestor(&self, a: &str, b: &str) -> Option<bool> {
         if a == b {

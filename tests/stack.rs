@@ -270,6 +270,26 @@ fn deleted_bottom_branch_is_dropped_by_a_rebase_onto_trunk() {
 }
 
 #[test]
+fn rebase_onto_trunk_keeps_commits_of_a_removed_branch_that_trunk_lacks() {
+    let r = stack3("a");
+    r.commit("extra.txt", "x\n", "a-extra"); // never part of what got merged
+    r.g(&["rebase", "-q", "--update-refs", "a", "c"]);
+    r.g(&["checkout", "-q", "main"]);
+    r.commit("a.txt", "a\n", "a (squashed)");
+    r.g(&["checkout", "-q", "c"]);
+    view(&r);
+    run(&r, Op::DeleteGone { name: "a".into() });
+    assert!(needs_rebase(&view(&r)));
+    run(&r, Op::Restack { upto: None, trunk: true });
+    assert_eq!(
+        r.subjects("main..c"),
+        ["a-extra", "b", "c"],
+        "the merged commit is dropped, the unmerged one is not lost"
+    );
+    assert_eq!(r.subjects("main..b"), ["a-extra", "b"]);
+}
+
+#[test]
 fn restack_and_rebase_onto_trunk_are_separate() {
     let r = stack3("a");
     view(&r);
@@ -279,7 +299,7 @@ fn restack_and_rebase_onto_trunk_are_separate() {
     r.g(&["checkout", "-q", "a"]);
     let v = view(&r);
     assert_eq!(stale(&v), ["c", "b"]);
-    assert!(needs_rebase(&v));
+    assert!(!needs_rebase(&v), "trunk moving on is not, by itself, a reason to rebase");
 
     // R only puts the branches back on each other. The stack stays where it was.
     run(&r, Op::Restack { upto: None, trunk: false });
@@ -287,7 +307,6 @@ fn restack_and_rebase_onto_trunk_are_separate() {
     assert!(!r.git.is_ancestor(&trunk, "c"), "not moved onto the new trunk");
     let v = view(&r);
     assert!(stale(&v).is_empty());
-    assert!(needs_rebase(&v), "still not on trunk's tip");
     let plan = ops::plan(
         v.stack.as_ref().unwrap(),
         v.layout.as_ref().unwrap(),

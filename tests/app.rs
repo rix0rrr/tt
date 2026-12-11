@@ -314,27 +314,24 @@ fn stack_commands_work_from_the_explorer() {
 }
 
 #[test]
-fn capital_b_rebases_onto_trunk_and_shows_the_line_until_then() {
+fn capital_b_rebases_onto_trunk() {
     let r = stack3("a");
     let mut app = app(&r, Mode::Edit);
     r.g(&["checkout", "-q", "main"]);
-    r.commit("other.txt", "x\n", "someone else's change");
+    let theirs = r.commit("other.txt", "x\n", "someone else's change");
     r.g(&["checkout", "-q", "a"]);
     app.tick();
-    let s = screen(&mut app);
-    let row = |text: &str| {
-        s.iter()
-            .position(|l| l.contains(text))
-            .unwrap_or_else(|| panic!("{text} not in {s:#?}"))
-    };
-    assert!(row(" a ") < row("─(needs rebase: B)─") && row("─(needs rebase: B)─") < row("someone else's change"));
+    assert!(
+        !screen(&mut app).iter().any(|l| l.contains("needs rebase")),
+        "trunk moving on does not ask for a rebase"
+    );
 
     keys(&mut app, "R");
     assert_eq!(app.msg, "nothing to restack");
     keys(&mut app, "B");
     assert_eq!(app.msg, "done (u to undo)");
     assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
-    assert!(!screen(&mut app).iter().any(|l| l.contains("needs rebase")));
+    assert!(r.git.is_ancestor(&theirs, "a"));
 }
 
 #[test]
@@ -359,7 +356,6 @@ fn capital_b_does_not_fetch() {
     // Fetching is its own key; then B has something to do.
     keys(&mut app, "f");
     assert_eq!(r.g(&["rev-parse", "main"]), theirs);
-    assert!(screen(&mut app).iter().any(|l| l.contains("─(needs rebase: B)─")));
     keys(&mut app, "B");
     assert_eq!(app.msg, "done (u to undo)");
     assert!(r.git.is_ancestor(&theirs, "a"));

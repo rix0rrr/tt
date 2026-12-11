@@ -59,11 +59,22 @@ below, or of trunk, at that time). It is the key to everything:
 - **Needs restack** ⇔ `base != tip(branch below)`, for every branch but the
   bottom one. Restacking keeps the stack where it is and only puts its
   branches back on each other.
-- **Needs rebase** ⇔ the bottom branch's `base` is not trunk's tip: trunk has
-  moved on, or a merged branch under it was removed. This is a separate
-  condition with a separate operation, because moving onto a newer trunk
-  pulls in other people's changes (and their conflicts) and is something to
-  choose, not a side effect of tidying the stack.
+- **Behind trunk** ⇔ the bottom branch's `base` is not trunk's tip. `B`
+  (rebase onto trunk) is available whenever that is so. It is a separate
+  operation from restack, because moving onto a newer trunk pulls in other
+  people's changes (and their conflicts) and is something to choose, not a
+  side effect of tidying the stack.
+- **Needs rebase** is narrower, because in a busy repository the stack is
+  behind trunk nearly all the time without anything being wrong. The stack
+  *needs* a rebase when it is behind trunk **and** still carries what trunk
+  already has:
+  - it sits on commits that are not in trunk, i.e. what is left of a branch
+    that used to be under it and was merged and removed; or
+  - commits of a branch the forge has merged are still inside it (the gray
+    `(merged)` labels).
+  Both are read from data already loaded; no git call is added. Whether a
+  rebase would *conflict* is not checked: that would cost a trial merge on
+  every refresh.
 - **Restack** is `rebase --onto tip(below) base branch`. This also handles
   a squash-merged, removed branch below.
 
@@ -245,7 +256,7 @@ Top of the stack is at the top of the screen, trunk at the bottom.
   overlapping the commit column, without shifting any layout, followed by
   one blank cell to set it apart from the commit text it covers.
 - A gray **`(needs rebase: B)`** rule is drawn directly above trunk when the
-  stack does not sit on trunk's tip.
+  stack needs a rebase in the sense of §3 (not merely because trunk moved).
 - A gray **`(needs restack: R)`** rule is drawn under the lowest stale branch,
   with the words starting at the commit column.
   Restacking replays that branch and everything above it, so the whole part
@@ -389,7 +400,10 @@ affected part of the stack**, never one per branch. `<top-branch>` is the top of
 stack *after* the operation; every other branch moves through its
 `update-ref` line. Everything below the first changed branch is left alone.
 Because the todo may pick arbitrary commits, restacking diverged branches
-uses exactly the same path. (Plain `git rebase --update-refs --onto` would
+uses exactly the same path. The rebase runs with `--empty=drop`: a commit
+whose change trunk already contains (a squash-merged branch being replayed)
+is left out, where an interactive rebase would otherwise stop on it; a commit
+that was never merged is kept. (Plain `git rebase --update-refs --onto` would
 do for a stack that is stale in one place. Stale in two places, the range
 it replays also contains the outdated copies of the lower commits; tt's list
 names each branch's own commits and nothing else.) Requires git 2.38.
@@ -397,7 +411,7 @@ names each branch's own commits and nothing else.) Requires git 2.38.
 | Operation | Effect |
 |---|---|
 | Restack (`R`) | Todo of every branch's `base..tip` from the lowest stale branch up. The bottom branch is never moved: the stack stays on the trunk commit it was on. |
-| Rebase (`B`) | One rebase that moves the whole stack onto local trunk's tip and restacks it in the same go. It does not fetch: fetching (`f`, which also fast-forwards local trunk) is a separate operation. |
+| Rebase (`B`) | One rebase that moves the whole stack onto local trunk's tip and restacks it in the same go. It does not fetch: fetching (`f`, which also fast-forwards local trunk) is a separate operation. If the stack sits on what is left of a removed branch, those commits are replayed too rather than assumed merged. |
 | Check out (`m`; Enter in `tt m`) | On a branch name: plain `git checkout` below the line. A branch above the line is first restacked **up to and including itself** (branches above it stay stale and the line moves up), then checked out; if that rebase stops, you land on the branch once you finish it, or back where you were if you abort. Uncommitted changes come along, as with a plain checkout (see "Restack stashes"). On a commit: `git checkout --detach`. |
 | Edit the stack (`E`) | `git rebase -i --update-refs` over the whole stack, from the bottom branch's base to the top, in your editor, with git's own todo list. `tt` checks out the top branch first, because `--update-refs` leaves out whichever branch is checked out when the list is written. Afterwards you are back on the branch you started from, and undo restores every branch. |
 | Move commit up/down | Swap with its neighbor. If the neighbor is a branch boundary, the commit changes branch: that is a plain `update-ref` of the label, no rebase. |

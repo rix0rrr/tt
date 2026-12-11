@@ -97,7 +97,8 @@ const HELP: &[&str] = &[
     "[PR] after a title links to the pull request (in terminals with hyperlinks).",
     "Branches above the `needs restack` line are stale. An operation that",
     "reaches up there restacks first.",
-    "`needs rebase` above trunk: the stack is not on local trunk's tip.",
+    "`needs rebase` above trunk: trunk has moved and the stack still carries",
+    "commits of a branch that was merged. (Trunk moving alone does not show it.)",
 ];
 
 pub struct App {
