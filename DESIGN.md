@@ -14,7 +14,9 @@ notices and redraws.
 | `tt` | Print the current stack (same rendering as the timeline) and exit. |
 | `tt e` / `tt edit` | Full TUI: explore and modify the stack. |
 | `tt m` / `tt move` | Timeline starting on the branch column; Enter checks out the selected branch (restacking up to it if it is stale, §7) or commit and exits. Navigation and Space (explore) work as in `tt e`; keys that change the stack are off. |
+| `tt r` / `tt restack` | Restack without the TUI: what `R` does (`ui/cli.rs`). git's own output shows the progress. Prints "Nothing to restack." when the branches already sit on each other. If the rebase stops on a conflict, it says so and exits with status 1; the rebase is left for you to finish. |
 | `tt s` / `tt submit` | Publish the stack without the TUI: the same checks and plan as `S` in `tt e` (`ui/submit.rs`), printed, then a plain `[y/N]` prompt (only `y` or `yes` runs it; no answer means no). |
+| `tt rs` | `tt restack`, then `tt submit`. Submit is not reached if the restack stops. |
 
 "Current stack" is the stack containing the checked-out branch. One stack is
 shown at a time. Stacks are strictly linear.

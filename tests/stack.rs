@@ -597,3 +597,24 @@ fn committing_on_a_stale_branch_with_plain_git_is_understood() {
     assert_eq!(std::fs::read_to_string(r.path().join("c2.txt")).unwrap(), "work in progress\n");
     assert!(stale(&view(&r)).is_empty());
 }
+
+#[test]
+fn restack_from_the_command_line() {
+    use tt::ui::cli::{self, Restacked};
+    let r = stack3("a");
+    view(&r);
+    assert_eq!(cli::restack(&r.git, &NoForge).unwrap(), Restacked::Nothing);
+    r.commit("a2.txt", "x\n", "a2");
+    assert_eq!(cli::restack(&r.git, &NoForge).unwrap(), Restacked::Done);
+    assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
+    assert_eq!(r.git.current_branch().unwrap(), "a");
+
+    // A conflict leaves the rebase stopped, and says so.
+    r.g(&["checkout", "-q", "b"]);
+    r.commit("a.txt", "from b\n", "b edits a");
+    r.g(&["checkout", "-q", "a"]);
+    r.commit("a.txt", "from a\n", "a3");
+    assert_eq!(cli::restack(&r.git, &NoForge).unwrap(), Restacked::Stopped);
+    let err = cli::restack(&r.git, &NoForge).unwrap_err().to_string();
+    assert!(err.contains("a rebase is in progress"), "{err}");
+}

@@ -48,7 +48,9 @@ submitting works.
 | `tt` | Print the current stack and exit. |
 | `tt e` | Explore and edit the stack. |
 | `tt m` | Pick a branch (or commit) of the stack, Enter checks it out, exit. |
+| `tt r` | Restack, like `R` in `tt e`. |
 | `tt s` | Publish the stack: shows the commands, asks `[y/N]`, runs them. Same as `S` in `tt e`. |
+| `tt rs` | Restack, then publish. |
 
 Run it anywhere inside a repository, on a branch of your stack. If
 `gh stack` already tracks the stack, `tt` follows that. Otherwise it works

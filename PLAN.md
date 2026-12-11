@@ -21,6 +21,7 @@ src/ui/print.rs     `tt` (plain output)
 src/ui/timeline.rs  timeline widget (shared by all three commands)
 src/ui/explorer.rs  file tree + diff
 src/ui/submit.rs    publish checks and plan text, shared by `S` and `tt submit`
+src/ui/cli.rs       operations run from the command line (`tt restack`)
 src/ui/app.rs       event loop, key handling, prompts, refresh polling
 tests/common/       temp-repo builder and a forge stub
 tests/stack.rs      model, reconcile and operations end to end
