@@ -419,7 +419,7 @@ fn parse_pr_text(text: &str) -> Option<(String, String)> {
 }
 
 /// For each (branch, base): propose text from the branch's commits, let the
-/// user edit it, create the pull request as a draft.
+/// user edit it, create the pull request (ready for review, not a draft).
 fn create_prs(git: &Git, repo: &Repo, pairs: &[(String, String)]) -> Result<()> {
     let dir = git.common_dir()?.join("tt");
     std::fs::create_dir_all(&dir)?;
@@ -451,7 +451,6 @@ fn create_prs(git: &Git, repo: &Repo, pairs: &[(String, String)]) -> Result<()> 
                 "create",
                 "-R",
                 &format!("{}/{}", repo.host, repo.slug),
-                "--draft",
                 "--head",
                 branch,
                 "--base",

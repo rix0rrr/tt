@@ -201,7 +201,8 @@ by running `gh stack` commands.
   messages (`docs/gh-stack.md` §5). For each branch without an open PR, tt
   proposes text (one commit: its subject and body; several: the first
   subject as title, then every commit's subject and body), opens the git
-  editor on it, and creates a draft PR. The first line is the title, the
+  editor on it, and creates the PR, ready for review (not a draft). The
+  first line is the title, the
   rest the body, with blank lines around either removed. Below the proposed
   text the file carries instructions on lines starting with `TT:`; those
   lines are left out when the file is read back. (`#`, git's comment

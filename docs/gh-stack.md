@@ -165,9 +165,9 @@ creates the PRs itself, from the commit messages, before `submit` runs:
 
 1. `gh stack push` pushes every branch gh tracks; it works before any PR
    exists. [exp]
-2. `gh pr create --draft --head <branch> --base <branch below> --title …
+2. `gh pr create --head <branch> --base <branch below> --title …
    --body-file …`, bottom to top. (`gh pr create` works on gh 2.70, unlike
-   `gh pr edit`.) [exp]
+   `gh pr edit`.) [exp, with `--draft`; tt now creates them ready for review]
 3. `gh stack submit`.
 
 **No second `gh stack init` is needed.** `submit` looks up the open PR for

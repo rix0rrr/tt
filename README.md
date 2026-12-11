@@ -92,7 +92,8 @@ the selected file or hunk.
   in another terminal; `tt` picks up from there.
 - **Pull requests.** `S` shows the commands it will run and asks first. New
   pull requests get their title and description from your commit messages,
-  after you have edited them in your editor, and are created as drafts.
+  after you have edited them in your editor. They are created ready for
+  review, not as drafts.
 - **`gh stack` stays in charge of its stacks.** `tt` reads `.git/gh-stack`
   and never writes it. If you change which branches are in a stack, `tt`
   keeps that as an unpublished change until you publish or discard it.
