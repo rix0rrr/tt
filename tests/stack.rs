@@ -569,3 +569,31 @@ fn commits_added_to_several_branches_restack_in_one_rebase() {
     assert_eq!(r.g(&["rev-parse", "a"]), a_tip, "the lowest changed branch is not rewritten");
     assert!(stale(&view(&r)).is_empty());
 }
+
+#[test]
+fn committing_on_a_stale_branch_with_plain_git_is_understood() {
+    let r = stack3("a");
+    view(&r);
+    r.commit("a2.txt", "x\n", "a2"); // b and c are now above the restack line
+    // Plain git, not `tt m`: no restack happens on the way.
+    r.g(&["checkout", "-q", "c"]);
+    r.commit("c2.txt", "x\n", "c2");
+    r.write("c2.txt", "work in progress\n");
+
+    let v = view(&r);
+    assert_eq!(stale(&v), ["c", "b"]);
+    let layout = v.layout.as_ref().unwrap();
+    assert_eq!(layout.branches[2].commits.len(), 2, "c owns its old commit and the new one");
+    assert_eq!(layout.branches[1].commits.len(), 1, "b is unchanged");
+    // The working copy row sits on c, above the line.
+    let wc = v.rows.iter().position(|row| matches!(row.kind, Kind::WorkingCopy(_))).unwrap();
+    let line = v.rows.iter().position(|row| row.kind == Kind::RestackLine).unwrap();
+    assert!(wc < line);
+
+    // Restack: one rebase, everything in order, the uncommitted change comes back.
+    assert_eq!(run(&r, Op::Restack { upto: None, trunk: false }), Outcome::Done);
+    assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c", "c2"]);
+    assert_eq!(r.git.current_branch().unwrap(), "c");
+    assert_eq!(std::fs::read_to_string(r.path().join("c2.txt")).unwrap(), "work in progress\n");
+    assert!(stale(&view(&r)).is_empty());
+}
