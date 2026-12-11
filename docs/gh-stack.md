@@ -98,6 +98,16 @@ Details that matter:
   stack and create a new one (new stack number; PRs are kept). `gh stack
   modify` does exactly that. [src][exp]
 - A PR's base cannot be edited while it is in a stack; unstack first. [src]
+- **PRs cannot be removed one at a time.** The REST reference
+  (`docs.github.com/en/rest/pulls/stacks`, API version 2026-03-10) lists
+  five operations: list, get, create, add, and "Remove pull requests from a
+  pull request stack". That last one is `POST …/stacks/{n}/unstack`. It
+  takes no body and removes *all* unmerged PRs; when none remain the stack
+  is dissolved. A body naming one PR is ignored: on a stack of three,
+  `{"pull_requests": [<top>]}` returned 204 and the whole stack was gone.
+  `…/stacks/{n}/remove` and `…/stacks/{n}/pull_requests/{pr}` do not exist
+  (404). [exp] So "peel PRs off the top, insert, put them back" is not
+  possible; an insert always means a new stack.
 - **Indirect merge hazard.** If a push makes a PR's *base* branch contain the
   PR's *head*, GitHub marks that PR as merged, permanently. This happens
   when two branches swap places and the old bases are still set. [exp: PR
