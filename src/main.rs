@@ -3,9 +3,10 @@ use tt::git::Git;
 use tt::ui::app::{self, Mode};
 use tt::{forge, model, ui};
 
-const USAGE: &str = "tt        show the current stack
-tt e[dit] explore and modify the stack
-tt m[ove] pick a branch of the stack and check it out";
+const USAGE: &str = "tt           show the current stack
+tt e[dit]    explore and modify the stack
+tt m[ove]    pick a branch of the stack and check it out
+tt s[ubmit]  publish the stack: push, create pull requests, link them";
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
@@ -25,6 +26,7 @@ fn main() {
         }),
         "e" | "edit" => app::run(git, forge::detect(), Mode::Edit),
         "m" | "move" => app::run(git, forge::detect(), Mode::Move),
+        "s" | "submit" => ui::submit::run_cli(&git, forge::detect().as_ref()),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             Ok(())

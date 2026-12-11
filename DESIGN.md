@@ -14,6 +14,7 @@ notices and redraws.
 | `tt` | Print the current stack (same rendering as the timeline) and exit. |
 | `tt e` / `tt edit` | Full TUI: explore and modify the stack. |
 | `tt m` / `tt move` | Timeline starting on the branch column; Enter checks out the selected branch (restacking up to it if it is stale, §7) or commit and exits. Navigation and Space (explore) work as in `tt e`; keys that change the stack are off. |
+| `tt s` / `tt submit` | Publish the stack without the TUI: the same checks and plan as `S` in `tt e` (`ui/submit.rs`), printed, then a plain `[y/N]` prompt (only `y` or `yes` runs it; no answer means no). |
 
 "Current stack" is the stack containing the checked-out branch. One stack is
 shown at a time. Stacks are strictly linear.

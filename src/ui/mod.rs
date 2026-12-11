@@ -1,6 +1,7 @@
 pub mod app;
 pub mod explorer;
 pub mod print;
+pub mod submit;
 pub mod timeline;
 
 /// Whether the terminal renders OSC 8 hyperlinks. There is no way to ask a

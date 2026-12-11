@@ -409,29 +409,8 @@ impl App {
     }
 
     fn prepare_submit(&mut self) -> Result<()> {
-        let stack = self.view.stack.as_ref().context("there is no stack")?;
-        let layout = self.view.layout.as_ref().context("there is no stack")?;
-        if layout.first_stale().is_some() {
-            bail!("restack first (R)");
-        }
-        if let Some(b) = layout.branches.iter().find(|b| b.commits.is_empty()) {
-            bail!("{} has no commits; the forge would close its pull request", b.name);
-        }
-        if !self.view.head_branch.as_ref().is_some_and(|b| stack.index_of(b).is_some()) {
-            bail!("check out a branch of the stack first (c)");
-        }
-        let plan = self.forge.plan_submit(&self.git, stack)?;
-        if plan.moves_checkout && !self.git.is_clean() {
-            bail!("commit or stash your changes first: publishing moves the checkout");
-        }
-        let mut lines = vec!["Publish this stack? This will run:".to_string(), String::new()];
-        lines.extend(plan.steps.iter().map(|s| format!("  {s}")));
-        if plan.replaces_remote {
-            lines.extend([
-                String::new(),
-                "The stack on the forge is deleted and recreated. Pull requests are kept.".into(),
-            ]);
-        }
+        let plan = super::submit::plan(&self.git, self.forge.as_ref(), &self.view)?;
+        let mut lines = super::submit::describe(&plan);
         lines.extend([String::new(), "y: run    any other key: cancel".into()]);
         self.prompt = Some(Prompt::Confirm {
             lines,

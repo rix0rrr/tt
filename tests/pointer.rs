@@ -280,3 +280,45 @@ fn needs_rebase_shows_once_trunk_has_what_a_merged_branch_carried() {
     assert!(!needs_rebase(&v));
     assert!(v.rows.iter().all(|r| r.label.as_ref().is_none_or(|l| !l.merged)));
 }
+
+#[test]
+fn submit_checks_the_stack_before_planning() {
+    use tt::ui::submit;
+    let r = stack3("b");
+    gh_stack(&r, &[("a", false), ("b", false), ("c", false)]);
+    let v = view(&r);
+    // Same branches as gh has, and they all have open pull requests: push and submit.
+    r.g(&["remote", "add", "origin", "git@github.com:o/r.git"]);
+    let steps = |v: &View| submit::plan(&r.git, &OpenPrs, v).map(|p| p.steps.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(steps(&v).unwrap(), ["gh stack push", "gh stack submit"]);
+    assert!(submit::describe(&submit::plan(&r.git, &OpenPrs, &v).unwrap())[0].starts_with("Publish this stack?"));
+
+    // A stale stack is refused before anything is planned.
+    r.commit("b2.txt", "x\n", "b2");
+    let err = steps(&view(&r)).unwrap_err().to_string();
+    assert!(err.contains("needs a restack first"), "{err}");
+
+    // So is being on a branch outside the stack.
+    r.g(&["rebase", "-q", "--update-refs", "b", "c"]);
+    r.g(&["checkout", "-q", "main"]);
+    let err = steps(&view(&r)).unwrap_err().to_string();
+    assert!(err.contains("check out a branch of the stack"), "{err}");
+}
+
+/// The GitHub forge's reading of `.git/gh-stack`, with a plan that needs no network.
+struct OpenPrs;
+impl Forge for OpenPrs {
+    fn import(&self, git: &tt::git::Git, branch: &str) -> anyhow::Result<Option<tt::state::Stack>> {
+        github().import(git, branch)
+    }
+    fn plan_submit(&self, _: &tt::git::Git, _: &tt::state::Stack) -> anyhow::Result<forge::SubmitPlan> {
+        let run = |cmd: &str| forge::Step::Run(cmd.split(' ').map(String::from).collect());
+        Ok(forge::SubmitPlan {
+            steps: vec![run("gh stack push"), run("gh stack submit")],
+            ..Default::default()
+        })
+    }
+    fn submit(&self, _: &tt::git::Git, _: &forge::SubmitPlan) -> anyhow::Result<()> {
+        unimplemented!()
+    }
+}
