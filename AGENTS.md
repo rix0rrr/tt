@@ -43,7 +43,8 @@ All four must be clean before a commit.
   need a direct write, stop and ask the user.
 - **Loading the view costs four git calls** (DESIGN §2). Do not add per-branch
   or per-commit git calls to `model.rs` or `state::reconcile`; get the answer
-  from `Snapshot` or `Graph`. Operations may call git freely.
+  from `Snapshot` or `Graph`. Operations may call git, but not once per
+  branch or per commit: ask for all of them in one call.
 - **Key handling never waits for git** unless the key asks for something
   (an operation, a reload, opening the explorer). Change detection runs on a
   background thread (`ui::app::run`).

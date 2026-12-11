@@ -4,6 +4,7 @@ use crate::forge::Forge;
 use crate::git::Git;
 use crate::state::{self, Branch, PendingOp, Stack, Undo};
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct LBranch {
@@ -613,9 +614,17 @@ fn apply(git: &Git, forge: &dyn Forge, prev: &Stack, plan: &Plan, current: Optio
     names.extend(plan.rename.iter().flat_map(|(a, b)| [a.clone(), b.clone()]));
     names.sort();
     names.dedup();
+    // One git call for all of them: a call per branch is what made operations
+    // on a tall stack slow.
+    let tips: HashMap<String, String> = git
+        .run(&["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads"])?
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(name, sha)| (name.to_string(), sha.to_string()))
+        .collect();
     let refs = names
         .into_iter()
-        .map(|n| (git.branch_tip(&n).unwrap_or_default(), n))
+        .map(|n| (tips.get(&n).cloned().unwrap_or_default(), n))
         .map(|(sha, n)| (n, sha))
         .collect();
     state::save_json(
@@ -656,13 +665,22 @@ fn apply(git: &Git, forge: &dyn Forge, prev: &Stack, plan: &Plan, current: Optio
     };
     let todo = git.common_dir()?.join("tt").join("todo");
     if !rb.todo.is_empty() {
-        // Add subjects, so the queue reads well in `git status` and in tt's rebase view.
+        // Add subjects, so the queue reads well in `git status` and in tt's
+        // rebase view. One git call for all commits, not one each.
+        let commits: Vec<&str> = rb
+            .todo
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter(|(cmd, _)| *cmd != "update-ref")
+            .map(|(_, sha)| sha)
+            .collect();
+        let listing = git
+            .run(&[&["log", "--no-walk=unsorted", "--format=%H%x09%s"][..], &commits[..]].concat())
+            .unwrap_or_default();
+        let subjects: HashMap<&str, &str> = listing.lines().filter_map(|l| l.split_once('\t')).collect();
         let mut annotated = String::new();
         for l in rb.todo.lines() {
-            let subject = match l.split_once(' ') {
-                Some((cmd, sha)) if cmd != "update-ref" => git.run(&["log", "-1", "--format=%s", sha]).unwrap_or_default(),
-                _ => String::new(),
-            };
+            let subject = l.split_once(' ').and_then(|(_, sha)| subjects.get(sha)).copied().unwrap_or("");
             annotated += &format!("{l} {subject}\n").replace(" \n", "\n");
         }
         std::fs::write(&todo, annotated)?;

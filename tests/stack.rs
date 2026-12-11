@@ -102,6 +102,9 @@ fn stopped_rebase_is_shown_and_followed_to_the_end() {
     r.g(&["checkout", "-q", "a"]);
     r.commit("a.txt", "from a\n", "a2");
     assert_eq!(run(&r, Op::Restack { upto: None, trunk: false }), Outcome::RebaseStopped);
+    // The queue git shows carries the commit titles, not bare ids.
+    let queue = std::fs::read_to_string(r.path().join(".git/rebase-merge/git-rebase-todo")).unwrap();
+    assert!(queue.lines().any(|l| l.starts_with("pick ") && l.ends_with(" c")), "{queue}");
 
     let v = view(&r);
     let rb = v.rebase.as_ref().unwrap();
