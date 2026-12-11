@@ -38,6 +38,10 @@ fn stale(v: &View) -> Vec<String> {
         .collect()
 }
 
+fn needs_rebase(v: &View) -> bool {
+    v.rows.iter().any(|r| r.kind == Kind::RebaseLine)
+}
+
 fn labels(v: &View) -> Vec<(String, String)> {
     v.rows
         .iter()
@@ -74,7 +78,7 @@ fn commit_in_the_middle_marks_upper_branches_and_restack_fixes_them() {
     r.commit("a2.txt", "x\n", "a2");
     assert_eq!(stale(&view(&r)), ["c", "b"]);
 
-    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::Done);
+    assert_eq!(run(&r, Op::Restack { upto: None, trunk: false }), Outcome::Done);
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
     assert_eq!(r.subjects("main..b"), ["a", "a2", "b"]);
     assert_eq!(r.git.current_branch().unwrap(), "a", "returns to the original branch");
@@ -97,7 +101,7 @@ fn stopped_rebase_is_shown_and_followed_to_the_end() {
     r.commit("a.txt", "from b\n", "b edits a");
     r.g(&["checkout", "-q", "a"]);
     r.commit("a.txt", "from a\n", "a2");
-    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::RebaseStopped);
+    assert_eq!(run(&r, Op::Restack { upto: None, trunk: false }), Outcome::RebaseStopped);
 
     let v = view(&r);
     let rb = v.rebase.as_ref().unwrap();
@@ -158,7 +162,7 @@ fn aborted_rebase_changes_nothing() {
     r.g(&["checkout", "-q", "a"]);
     r.commit("a.txt", "from a\n", "a2");
     let before = r.g(&["rev-parse", "c"]);
-    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::RebaseStopped);
+    assert_eq!(run(&r, Op::Restack { upto: None, trunk: false }), Outcome::RebaseStopped);
     r.g(&["rebase", "--abort"]);
     let v = view(&r);
     assert_eq!(r.g(&["rev-parse", "c"]), before);
@@ -249,7 +253,7 @@ fn squash_drop_and_add_branch() {
 }
 
 #[test]
-fn deleted_lower_branch_restacks_without_its_commits() {
+fn deleted_bottom_branch_is_dropped_by_a_rebase_onto_trunk() {
     let r = stack3("c");
     // As if `a` was squash-merged: trunk has its content, the branch is gone.
     r.g(&["checkout", "-q", "main"]);
@@ -257,9 +261,45 @@ fn deleted_lower_branch_restacks_without_its_commits() {
     r.g(&["checkout", "-q", "c"]);
     view(&r);
     run(&r, Op::DeleteGone { name: "a".into() });
-    assert_eq!(stale(&view(&r)), ["c", "b"]);
-    run(&r, Op::Restack { upto: None });
+    let v = view(&r);
+    assert!(stale(&v).is_empty(), "the remaining branches still sit on each other");
+    assert!(needs_rebase(&v));
+    run(&r, Op::Restack { upto: None, trunk: true });
     assert_eq!(r.subjects("main..c"), ["b", "c"]);
+    assert!(!needs_rebase(&view(&r)));
+}
+
+#[test]
+fn restack_and_rebase_onto_trunk_are_separate() {
+    let r = stack3("a");
+    view(&r);
+    r.commit("a2.txt", "x\n", "a2"); // b and c are now stale
+    r.g(&["checkout", "-q", "main"]);
+    let trunk = r.commit("other.txt", "x\n", "someone else's change");
+    r.g(&["checkout", "-q", "a"]);
+    let v = view(&r);
+    assert_eq!(stale(&v), ["c", "b"]);
+    assert!(needs_rebase(&v));
+
+    // R only puts the branches back on each other. The stack stays where it was.
+    run(&r, Op::Restack { upto: None, trunk: false });
+    assert_eq!(r.subjects("main~1..c"), ["a", "a2", "b", "c"]);
+    assert!(!r.git.is_ancestor(&trunk, "c"), "not moved onto the new trunk");
+    let v = view(&r);
+    assert!(stale(&v).is_empty());
+    assert!(needs_rebase(&v), "still not on trunk's tip");
+    let plan = ops::plan(
+        v.stack.as_ref().unwrap(),
+        v.layout.as_ref().unwrap(),
+        &Op::Restack { upto: None, trunk: false },
+    );
+    assert!(plan.is_err(), "nothing left for R to do");
+
+    // B moves the whole stack onto trunk's tip.
+    run(&r, Op::Restack { upto: None, trunk: true });
+    assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
+    assert!(r.git.is_ancestor(&trunk, "a"));
+    assert!(!needs_rebase(&view(&r)));
 }
 
 #[test]
@@ -342,7 +382,7 @@ fn dirty_tree_blocks_rewrites_but_restack_stashes() {
     r.g(&["checkout", "-q", "a"]);
     r.commit("a.txt", "from a\n", "a2");
     r.write("root.txt", "dirty\n");
-    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::RebaseStopped);
+    assert_eq!(run(&r, Op::Restack { upto: None, trunk: false }), Outcome::RebaseStopped);
     let v = view(&r);
     assert!(v.notes.iter().any(|n| n.contains("stashed")), "{:?}", v.notes);
     r.write("a.txt", "resolved\n");
@@ -393,7 +433,7 @@ fn rename_delete_remove_and_add_existing() {
         },
     );
     assert_eq!(stale(&view(&r)), ["side"]);
-    run(&r, Op::Restack { upto: None });
+    run(&r, Op::Restack { upto: None, trunk: false });
     assert_eq!(r.subjects("main..side"), ["a", "b", "c", "side"]);
 }
 
@@ -409,7 +449,15 @@ fn stash_that_no_longer_applies_is_kept() {
     // Landing on `b`, where a.txt changed underneath the uncommitted edit.
     let v = view(&r);
     let stack = v.stack.unwrap();
-    let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: Some("b".into()) }).unwrap();
+    let plan = ops::plan(
+        &stack,
+        &v.layout.unwrap(),
+        &Op::Restack {
+            upto: Some("b".into()),
+            trunk: false,
+        },
+    )
+    .unwrap();
     let err = ops::execute(&r.git, &NoForge, &stack, &plan).unwrap_err().to_string();
     assert!(err.contains("still in `git stash`"), "{err}");
     assert_eq!(r.git.current_branch().unwrap(), "b");
@@ -436,7 +484,7 @@ fn works_from_a_subdirectory() {
 
     let v = model::load(&git, &NoForge).unwrap();
     let stack = v.stack.unwrap();
-    let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: None }).unwrap();
+    let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: None, trunk: false }).unwrap();
     assert_eq!(ops::execute(&git, &NoForge, &stack, &plan).unwrap(), Outcome::Done);
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
 }
@@ -488,7 +536,7 @@ fn commits_added_to_several_branches_restack_in_one_rebase() {
             .count()
     };
     let before = rebases(&r);
-    assert_eq!(run(&r, Op::Restack { upto: None }), Outcome::Done);
+    assert_eq!(run(&r, Op::Restack { upto: None, trunk: false }), Outcome::Done);
     assert_eq!(rebases(&r) - before, 1, "one rebase for everything");
     assert_eq!(
         r.subjects("main..c"),

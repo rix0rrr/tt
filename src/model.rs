@@ -25,6 +25,8 @@ pub enum Kind {
     Note(String),
     /// Everything above this row needs a restack.
     RestackLine,
+    /// The stack does not sit on trunk's tip: it needs a rebase onto trunk.
+    RebaseLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,6 +59,13 @@ pub struct Row {
     /// Index into `stack.branches` of the branch owning this row.
     pub branch: Option<usize>,
     pub phase: Option<Phase>,
+}
+
+impl Kind {
+    /// A divider, not something to select.
+    pub fn is_line(&self) -> bool {
+        matches!(self, Kind::RestackLine | Kind::RebaseLine)
+    }
 }
 
 impl Row {
@@ -257,6 +266,10 @@ fn stack_rows(
         ..Row::new(Kind::Trunk(commit(git, snap, graph, &layout.onto)))
     });
 
+    if layout.behind_trunk() {
+        let trunk_row = rows.len() - 1;
+        rows.insert(trunk_row, Row::new(Kind::RebaseLine));
+    }
     // Restacking replays the lowest stale branch and everything above it.
     if let Some(first) = layout.first_stale() {
         let below = first.checked_sub(1);

@@ -97,7 +97,7 @@ fn commit_cell(row: &Row) -> Vec<(String, Style)> {
         ],
         Kind::Trunk(c) => vec![(format!("{} {}", c.sha.chars().take(7).collect::<String>(), c.subject), dim)],
         Kind::EmptyBranch => vec![("(no commits)".into(), dim)],
-        Kind::RestackLine => vec![],
+        Kind::RestackLine | Kind::RebaseLine => vec![],
         Kind::Note(t) => vec![(t.clone(), phase.add_modifier(Modifier::ITALIC))],
     }
 }
@@ -130,10 +130,15 @@ pub fn render(view: &View, cursor: Option<Cursor>, links: bool, area: Rect, buf:
         let y = area.y + (i - top) as u16;
         let here = cursor.filter(|c| c.row == i);
         let select = Style::new().add_modifier(Modifier::REVERSED);
-        if row.kind == Kind::RestackLine {
+        if row.kind.is_line() {
             // The words start where the commit column does.
+            let words = if row.kind == Kind::RebaseLine {
+                "(needs rebase)"
+            } else {
+                "(needs restack)"
+            };
             let rule = "─".repeat(area.width as usize);
-            let line = format!("{}(needs restack){rule}", "─".repeat((commit_x - area.x) as usize));
+            let line = format!("{}{words}{rule}", "─".repeat((commit_x - area.x) as usize));
             buf.set_stringn(area.x, y, line, area.width as usize, Style::new().fg(LINE_GRAY));
             continue;
         }

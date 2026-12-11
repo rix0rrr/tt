@@ -73,7 +73,9 @@ const HELP: &[&str] = &[
     "         above the restack line) or commit",
     "J K      move the selected commit or branch down / up",
     "[ ]      shift the selected branch label down / up",
-    "R        restack         u       undo last operation",
+    "R        restack: put stale branches back on the branches below them",
+    "B        rebase: fetch, move the whole stack onto the latest trunk, restack",
+    "u        undo last operation",
     "s        squash commit into the one below",
     "w        reword commit   d       drop commit / remove branch from stack",
     "E        edit the whole stack in your editor (git rebase -i --update-refs)",
@@ -84,7 +86,7 @@ const HELP: &[&str] = &[
     "r        reload          q Esc   quit / close",
     "",
     "Explorer: Tab focus, j k move, d u page, n N hunk, s stage/unstage.",
-    "          R S E f u I work there too, and close it.",
+    "          R B S E f u I work there too, and close it.",
     "",
     "Column after the branch name, compared with the pushed copy:",
     "  ↑n  n commits not pushed yet     ↓n  n commits on the remote you lack",
@@ -94,6 +96,7 @@ const HELP: &[&str] = &[
     "[PR] after a title links to the pull request (in terminals with hyperlinks).",
     "Branches above the `needs restack` line are stale. An operation that",
     "reaches up there restacks first.",
+    "`needs rebase` above trunk: the stack is not on trunk's tip. B fixes it.",
 ];
 
 pub struct App {
@@ -148,7 +151,7 @@ impl App {
         }
         self.cursor.row = self.cursor.row.min(self.view.rows.len().saturating_sub(1));
         // Rows can shift under the cursor. The restack line is not selectable.
-        if self.row().is_some_and(|r| r.kind == Kind::RestackLine) {
+        if self.row().is_some_and(|r| r.kind.is_line()) {
             self.cursor.row = (self.cursor.row + 1).min(self.view.rows.len().saturating_sub(1));
         }
         if let Some(ex) = &mut self.explorer
@@ -231,7 +234,7 @@ impl App {
             self.cursor.row.saturating_sub(1)
         };
         // The restack line is not selectable: step over it.
-        let on_line = |app: &App| app.row().is_some_and(|r| r.kind == Kind::RestackLine);
+        let on_line = |app: &App| app.row().is_some_and(|r| r.kind.is_line());
         if on_line(self) {
             self.cursor.row = if down {
                 (self.cursor.row + 1).min(last)
@@ -250,7 +253,13 @@ impl App {
                 _ => false,
             };
         if stale {
-            self.run_op(Op::Restack { upto: Some(name.clone()) }, screen);
+            self.run_op(
+                Op::Restack {
+                    upto: Some(name.clone()),
+                    trunk: false,
+                },
+                screen,
+            );
             if self.msg.starts_with("done (") {
                 self.msg = format!("restacked up to {name} (u to undo)");
             }
@@ -342,7 +351,7 @@ impl App {
                 // order, so the one meant is found again by its position.
                 let layout = self.view.layout.as_ref();
                 let position = op.sha_mut().and_then(|sha| layout?.position(sha));
-                if self.execute(&Op::Restack { upto: None }, screen)? == Outcome::RebaseStopped {
+                if self.execute(&Op::Restack { upto: None, trunk: false }, screen)? == Outcome::RebaseStopped {
                     restack_stopped = true;
                     return Ok(Outcome::RebaseStopped);
                 }
@@ -599,7 +608,14 @@ impl App {
                 },
                 screen,
             ),
-            'R' => self.run_op(Op::Restack { upto: None }, screen),
+            'R' => self.run_op(Op::Restack { upto: None, trunk: false }, screen),
+            'B' => {
+                // Onto the *latest* trunk: get it first, where there is a remote.
+                if !self.git.run(&["remote"])?.is_empty() {
+                    self.fetch(screen)?;
+                }
+                self.run_op(Op::Restack { upto: None, trunk: true }, screen);
+            }
             's' => self.run_op(Op::Squash { sha: self.sel_commit()? }, screen),
             'w' => self.run_op(Op::Reword { sha: self.sel_commit()? }, screen),
             'u' => {
@@ -623,7 +639,7 @@ impl App {
                 match (l.gone, l.pushed) {
                     (true, _) => self.confirm(
                         format!(
-                            "{} is gone upstream. Delete it? Restacking then drops its commits from the branches above.",
+                            "{} is gone upstream. Delete it? Restacking (R), or for the bottom branch rebasing (B), then drops its commits from the branches above.",
                             l.name
                         ),
                         Op::DeleteGone { name: l.name },
@@ -755,7 +771,7 @@ impl App {
             'q' | '\x1b' => self.explorer = None,
             // Commands for the whole stack work from here too. They change what
             // is on display, so the explorer closes.
-            'R' | 'S' | 'E' | 'f' | 'u' | 'I' if self.mode == Mode::Edit => {
+            'R' | 'B' | 'S' | 'E' | 'f' | 'u' | 'I' if self.mode == Mode::Edit => {
                 self.explorer = None;
                 self.try_or_msg(|app| app.timeline_key(c, screen));
             }
@@ -791,7 +807,7 @@ impl App {
             (Mode::Move, None) => "j/k select   Enter check out   Space explore   h/l branch/commit   ? help   q quit",
             (_, Some(ex)) if ex.can_stage() => "Tab focus   j/k move   s stage/unstage   n/N hunk   R restack   q close   ? help",
             (_, Some(_)) => "Tab focus   j/k move   n/N hunk   R restack   q close   ? help",
-            _ => "j/k move   h/l branch/commit   Space explore   m check out   J/K move   R restack   ? help   q quit",
+            _ => "j/k move   h/l branch/commit   Space explore   m check out   J/K move   R restack   B rebase   ? help   q quit",
         };
         let (text, style) = if self.msg.is_empty() {
             (hints, dim)

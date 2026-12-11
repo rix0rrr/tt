@@ -62,7 +62,8 @@ The main keys in `tt e` (`?` lists all of them):
 | `Space` | Explore: a commit, or on a branch name everything that branch adds |
 | `J` `K` | Move the selected commit or branch down / up the stack |
 | `[` `]` | Move a branch label down / up by one commit |
-| `R` | Restack |
+| `R` | Restack: put stale branches back on the branches below them |
+| `B` | Rebase: fetch, move the whole stack onto the latest trunk, and restack |
 | `s` `w` `d` | Squash into the commit below, reword, drop |
 | `b` | Put a new branch on a commit (the name is suggested) |
 | `m` | Check out the selected branch (restacking up to it first if it is stale) or commit |
@@ -77,6 +78,9 @@ the selected file or hunk.
 
 - **Restack** stashes uncommitted changes and brings them back afterwards.
   The other history-rewriting operations ask for a clean working tree.
+- **Restack and rebase are separate.** `R` never moves the stack onto a
+  newer trunk; `B` does. When the stack is not on trunk's tip, a
+  **(needs rebase)** line shows above trunk.
 - **Stale branches** (above the line) do not get in the way of changes below
   the line. An operation that does reach up there restacks first, by itself.
 - **Conflicts.** If a rebase stops, `tt` shows where it stopped and what is

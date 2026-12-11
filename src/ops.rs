@@ -23,25 +23,34 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// Lowest branch that does not sit on the tip of the one below it.
+    /// Lowest branch that does not sit on the tip of the branch below it.
+    /// The bottom branch is never stale in this sense: where it sits relative
+    /// to trunk is a separate question (`behind_trunk`).
     pub fn first_stale(&self) -> Option<usize> {
-        let mut below = &self.onto;
-        for (i, b) in self.branches.iter().enumerate() {
-            if &b.base != below {
-                return Some(i);
-            }
-            below = &b.tip;
-        }
-        None
+        (1..self.branches.len()).find(|&i| self.branches[i].base != self.branches[i - 1].tip)
+    }
+
+    /// The bottom branch does not sit on trunk's tip: trunk has moved on, or a
+    /// merged branch below it was removed.
+    pub fn behind_trunk(&self) -> bool {
+        self.branches.first().is_some_and(|b| b.base != self.onto)
+    }
+
+    /// What the bottom branch sits on. Operations keep the stack there; only
+    /// a rebase onto trunk moves it.
+    fn floor(&self) -> String {
+        self.branches.first().map_or(self.onto.clone(), |b| b.base.clone())
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     /// Replay stale branches onto their parents: all of them, or only up to and
-    /// including `upto`, which is then checked out.
+    /// including `upto`, which is then checked out. With `trunk`, the whole
+    /// stack is first moved onto trunk's tip.
     Restack {
         upto: Option<String>,
+        trunk: bool,
     },
     MoveCommit {
         sha: String,
@@ -183,7 +192,7 @@ fn emit(stack: &Stack, layout: &Layout, new: Seq, interactive: bool) -> Plan {
     };
 
     if old_flat == new_flat && !special {
-        let mut below = layout.onto.clone();
+        let mut below = layout.floor();
         for (name, cs) in &new {
             let tip = cs.last().map(|(_, s)| s.clone()).unwrap_or(below.clone());
             if old_tip(name).as_ref() != Some(&tip) {
@@ -206,7 +215,7 @@ fn emit(stack: &Stack, layout: &Layout, new: Seq, interactive: bool) -> Plan {
     };
     let first = (0..new.len()).find(|&i| !unchanged(i)).unwrap_or(0);
     let onto = if first == 0 {
-        layout.onto.clone()
+        layout.floor()
     } else {
         layout.branches[first - 1].tip.clone()
     };
@@ -304,8 +313,13 @@ pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
             p.rename = Some((name.clone(), to.clone()));
             return Ok(p);
         }
-        Op::Restack { upto } => {
-            let first = layout.first_stale().context("nothing to restack")?;
+        Op::Restack { upto, trunk } => {
+            let first = match (*trunk && layout.behind_trunk(), layout.first_stale()) {
+                (true, _) => 0,
+                (false, Some(first)) => first,
+                (false, None) if *trunk => bail!("already on the tip of {} and restacked", stack.trunk),
+                (false, None) => bail!("nothing to restack"),
+            };
             let end = match upto {
                 Some(name) => branch_index(&seq, name)? + 1,
                 None => n,
@@ -936,7 +950,7 @@ mod tests {
     fn restack_replays_only_each_branchs_own_commits() {
         let (s, mut l) = fixture();
         l.branches[0].tip = "a2x".into(); // `a` was amended; `b` still sits on a2
-        let p = plan(&s, &l, &Op::Restack { upto: None }).unwrap();
+        let p = plan(&s, &l, &Op::Restack { upto: None, trunk: false }).unwrap();
         let rb = p.rebase.unwrap();
         assert_eq!((rb.onto.as_str(), rb.todo.as_str()), ("a2x", "pick b1\npick b2\n"));
         assert_eq!(p.stack.branches[0].base, "t");
@@ -960,12 +974,30 @@ mod tests {
             commits: vec!["c1".into()],
         });
         l.branches[0].tip = "a2x".into();
-        let p = plan(&s, &l, &Op::Restack { upto: Some("b".into()) }).unwrap();
+        let p = plan(
+            &s,
+            &l,
+            &Op::Restack {
+                upto: Some("b".into()),
+                trunk: false,
+            },
+        )
+        .unwrap();
         let rb = p.rebase.unwrap();
         assert_eq!((rb.branch.as_str(), rb.todo.as_str()), ("b", "pick b1\npick b2\n"));
         assert_eq!(p.checkout.as_deref(), Some("b"));
         assert_eq!(p.stack.branches[2].base, "b2", "c keeps its old base and stays stale");
-        assert!(plan(&s, &l, &Op::Restack { upto: Some("a".into()) }).is_err());
+        assert!(
+            plan(
+                &s,
+                &l,
+                &Op::Restack {
+                    upto: Some("a".into()),
+                    trunk: false
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1018,6 +1050,42 @@ mod tests {
         let rb = p.rebase.unwrap();
         assert_eq!((rb.onto.as_str(), rb.branch.as_str(), rb.todo.as_str()), ("t", "b", ""));
         assert!(p.interactive);
+    }
+
+    #[test]
+    fn trunk_moving_on_is_not_a_restack() {
+        let (s, mut l) = fixture();
+        l.onto = "t2".into(); // trunk has new commits; the stack still sits on `t`
+        assert_eq!(l.first_stale(), None);
+        assert!(l.behind_trunk());
+        assert!(
+            plan(&s, &l, &Op::Restack { upto: None, trunk: false }).is_err(),
+            "R leaves the stack where it is"
+        );
+
+        // Other operations keep the stack on its old base too.
+        let rb = plan(
+            &s,
+            &l,
+            &Op::MoveCommit {
+                sha: "a1".into(),
+                up: true,
+            },
+        )
+        .unwrap()
+        .rebase
+        .unwrap();
+        assert_eq!(rb.onto, "t");
+
+        // B moves everything onto the new trunk, in one rebase.
+        let p = plan(&s, &l, &Op::Restack { upto: None, trunk: true }).unwrap();
+        let rb = p.rebase.unwrap();
+        assert_eq!((rb.onto.as_str(), rb.branch.as_str()), ("t2", "b"));
+        assert_eq!(rb.todo, "pick a1\npick a2\nupdate-ref refs/heads/a\npick b1\npick b2\n");
+
+        // With nothing to do, it says so.
+        let (s, l) = fixture();
+        assert!(plan(&s, &l, &Op::Restack { upto: None, trunk: true }).is_err());
     }
 
     #[test]

@@ -56,7 +56,14 @@ below, or of trunk, at that time). It is the key to everything:
 - **Commits of a branch** are `base..branch`. This stays correct after the
   branch below is amended or rewritten, when ancestry alone would show
   duplicates.
-- **Needs restack** ⇔ `base != tip(branch below)`.
+- **Needs restack** ⇔ `base != tip(branch below)`, for every branch but the
+  bottom one. Restacking keeps the stack where it is and only puts its
+  branches back on each other.
+- **Needs rebase** ⇔ the bottom branch's `base` is not trunk's tip: trunk has
+  moved on, or a merged branch under it was removed. This is a separate
+  condition with a separate operation, because moving onto a newer trunk
+  pulls in other people's changes (and their conflicts) and is something to
+  choose, not a side effect of tidying the stack.
 - **Restack** is `rebase --onto tip(below) base branch`. This also handles
   a squash-merged, removed branch below.
 
@@ -90,9 +97,11 @@ not run while a rebase is in progress.
 ### Gone branches
 
 A branch whose upstream is gone (`[gone]` after `git fetch --prune`) gets a
-marker. A key removes it from the stack and deletes the local branch; the
-branches above then show "needs restack" and restack cleanly because their
-`base` still points at the removed branch's old tip.
+marker. A key removes it from the stack and deletes the local branch. The
+branch above keeps its `base`, the removed branch's old tip, so the next
+restack (or, if the removed branch was the bottom one, the next rebase onto
+trunk) replays only its own commits and the removed branch's commits drop
+out.
 
 ## 4. State and the forge boundary
 
@@ -190,7 +199,8 @@ by running `gh stack` commands.
 - **submit** suspends the TUI, runs the commands with inherited stdio (gh
   shows its own PR editor), restores the checked-out branch, resumes.
 
-Submit preconditions: the stack is fully restacked, no branch is empty, the
+Submit preconditions: the stack is fully restacked (it need not be on
+trunk's tip), no branch is empty, the
 current branch is in the stack, and for sequences 1, 3 and 4 the working
 tree is clean (gh moves the checkout).
 
@@ -234,6 +244,8 @@ Top of the stack is at the top of the screen, trunk at the bottom.
   an ellipsis **on the left**. The selected branch is drawn in full,
   overlapping the commit column, without shifting any layout, followed by
   one blank cell to set it apart from the commit text it covers.
+- A gray **`(needs rebase)`** rule is drawn directly above trunk when the
+  stack does not sit on trunk's tip.
 - A gray **`(needs restack)`** rule is drawn under the lowest stale branch,
   with the words starting at the commit column.
   Restacking replays that branch and everything above it, so the whole part
@@ -384,7 +396,8 @@ names each branch's own commits and nothing else.) Requires git 2.38.
 
 | Operation | Effect |
 |---|---|
-| Restack | Todo of every branch's `base..tip` from the lowest stale branch up. |
+| Restack (`R`) | Todo of every branch's `base..tip` from the lowest stale branch up. The bottom branch is never moved: the stack stays on the trunk commit it was on. |
+| Rebase (`B`) | Fetch (if there is a remote), which fast-forwards local trunk; then one rebase that moves the whole stack onto trunk's tip and restacks it in the same go. |
 | Check out (`m`; Enter in `tt m`) | On a branch name: plain `git checkout` below the line. A branch above the line is first restacked **up to and including itself** (branches above it stay stale and the line moves up), then checked out; if that rebase stops, you land on the branch once you finish it, or back where you were if you abort. Uncommitted changes come along, as with a plain checkout (see "Restack stashes"). On a commit: `git checkout --detach`. |
 | Edit the stack (`E`) | `git rebase -i --update-refs` over the whole stack, from the bottom branch's base to the top, in your editor, with git's own todo list. `tt` checks out the top branch first, because `--update-refs` leaves out whichever branch is checked out when the list is written. Afterwards you are back on the branch you started from, and undo restores every branch. |
 | Move commit up/down | Swap with its neighbor. If the neighbor is a branch boundary, the commit changes branch: that is a plain `update-ref` of the label, no rebase. |
@@ -451,6 +464,7 @@ again (best effort) and `op.json` is deleted.
 | `J` `K` | Move selected commit or branch down/up | — |
 | `[` `]` | Shift selected branch label down/up | — |
 | `R` | Restack | Restack (closes the explorer) |
+| `B` | Rebase the stack onto the latest trunk, and restack | Same (closes the explorer) |
 | `s` | Squash commit into the one below | Stage/unstage file or hunk |
 | `w` | Reword | — |
 | `d` | Drop commit / remove branch from stack | — |
@@ -467,7 +481,7 @@ again (best effort) and `op.json` is deleted.
 | `r` | Reload | Reload |
 | `?` | Help | Help |
 
-`R`, `S`, `E`, `f`, `u` and `I` act on the whole stack, so they also work
+`R`, `B`, `S`, `E`, `f`, `u` and `I` act on the whole stack, so they also work
 while the explorer is open; it closes, because they change what is on
 display. Keys that act on the selected row do not work there: the timeline
 cursor is not visible.

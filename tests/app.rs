@@ -312,3 +312,48 @@ fn stack_commands_work_from_the_explorer() {
     assert!(app.explorer.is_some());
     assert_eq!(r.subjects("main..c"), ["a", "a2", "b", "c"]);
 }
+
+#[test]
+fn capital_b_rebases_onto_trunk_and_shows_the_line_until_then() {
+    let r = stack3("a");
+    let mut app = app(&r, Mode::Edit);
+    r.g(&["checkout", "-q", "main"]);
+    r.commit("other.txt", "x\n", "someone else's change");
+    r.g(&["checkout", "-q", "a"]);
+    app.tick();
+    let s = screen(&mut app);
+    let row = |text: &str| {
+        s.iter()
+            .position(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("{text} not in {s:#?}"))
+    };
+    assert!(row(" a ") < row("─(needs rebase)─") && row("─(needs rebase)─") < row("someone else's change"));
+
+    keys(&mut app, "R");
+    assert_eq!(app.msg, "nothing to restack");
+    keys(&mut app, "B"); // no remote here, so no fetch
+    assert_eq!(app.msg, "done (u to undo)");
+    assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
+    assert!(!screen(&mut app).iter().any(|l| l.contains("needs rebase")));
+}
+
+#[test]
+fn capital_b_fetches_the_latest_trunk_first() {
+    let r = stack3("a");
+    let _origin = r.with_origin();
+    // Someone pushes to main; this clone has not fetched it.
+    r.g(&["checkout", "-q", "-b", "elsewhere", "main"]);
+    let theirs = r.commit("other.txt", "x\n", "pushed by someone else");
+    r.g(&["push", "-q", "origin", "elsewhere:main"]);
+    r.g(&["checkout", "-q", "a"]);
+    r.g(&["branch", "-q", "-D", "elsewhere"]);
+    assert_ne!(r.g(&["rev-parse", "main"]), theirs);
+
+    let mut app = app(&r, Mode::Edit);
+    assert!(!screen(&mut app).iter().any(|l| l.contains("needs rebase")), "tt cannot know yet");
+    keys(&mut app, "B");
+    assert_eq!(app.msg, "done (u to undo)");
+    assert_eq!(r.g(&["rev-parse", "main"]), theirs, "local trunk was fast-forwarded");
+    assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
+    assert!(r.git.is_ancestor(&theirs, "a"));
+}
