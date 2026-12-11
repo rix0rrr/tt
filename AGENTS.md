@@ -79,6 +79,17 @@ All four must be clean before a commit.
   manual, use a scratch repository, and clean up after themselves. `forge/github.rs` is tested against
   fixture files.
 
+## Changelog and releases
+
+- A change a user would notice gets a line under **Unreleased** in
+  `CHANGELOG.md`, in the same commit. Write it for users: what they can now
+  do or what behaves differently, not what was refactored.
+- Do not edit the version in `Cargo.toml` or rename changelog sections by
+  hand. The "Prepare release" workflow does both and opens a pull request;
+  merging it publishes to crates.io, tags the commit `v<version>` and creates
+  the GitHub release from that changelog section (`.github/workflows/`,
+  `.github/scripts/release.py`).
+
 ## Screenshots
 
 The README images are generated, not captured: after a visible UI change run

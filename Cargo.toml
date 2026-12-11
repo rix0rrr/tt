@@ -2,6 +2,22 @@
 name = "tt"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+description = "A terminal UI for git that shows a stack of pull request branches as one timeline and does the stack operations for you"
+repository = "https://github.com/rix0rrr/tt"
+readme = "README.md"
+license = "MIT"
+keywords = ["git", "tui", "stacked-prs", "rebase", "github"]
+categories = ["command-line-utilities", "development-tools"]
+
+# The command and the library are called `tt` whatever the package is named
+# on crates.io, where `tt` itself is taken.
+[lib]
+name = "tt"
+
+[[bin]]
+name = "tt"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"

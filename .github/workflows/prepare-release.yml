@@ -1,0 +1,59 @@
+# Opens the pull request that makes a release: it sets the new version in
+# Cargo.toml and turns the Unreleased section of CHANGELOG.md into the section
+# of that version. Merging the pull request releases (see publish.yml).
+#
+# Run it from the Actions tab. The repository setting "Allow GitHub Actions to
+# create and approve pull requests" (Settings > Actions > General) must be on.
+name: Prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "patch, minor, major, or an exact version such as 0.1.0"
+        required: true
+        default: patch
+
+permissions:
+  contents: write # to push the release branch
+  pull-requests: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WANTED: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Set the version and move the changelog section
+        id: bump
+        run: |
+          version=$(python3 .github/scripts/release.py bump "$WANTED")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          # Cargo.lock records the package's own version too. This rewrites
+          # that entry and leaves the dependencies as they are.
+          cargo metadata --format-version 1 > /dev/null
+
+      - name: Open the pull request
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          branch="release/v${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Release ${VERSION}"
+          git push --force -u origin "$branch"
+          {
+            echo "Merging this releases **${VERSION}**: it is published to crates.io, the merge commit is tagged \`v${VERSION}\`, and a GitHub release is created with these notes."
+            echo
+            echo "---"
+            echo
+            python3 .github/scripts/release.py notes "$VERSION"
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --base "${GITHUB_REF_NAME}" --head "$branch" \
+            --title "Release ${VERSION}" --body-file "$RUNNER_TEMP/body.md"

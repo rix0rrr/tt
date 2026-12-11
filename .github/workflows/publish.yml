@@ -1,0 +1,93 @@
+# Releases from main: publish to crates.io, tag the commit, create a GitHub
+# release with the notes from CHANGELOG.md.
+#
+# crates.io never accepts the same version twice, so "every commit" means:
+# every commit to main is checked, and released if the version in Cargo.toml
+# is not on crates.io yet. The "Prepare release" workflow opens the pull
+# request that changes the version; merging it is what releases.
+#
+# Needs a repository secret CARGO_REGISTRY_TOKEN: a crates.io API token with
+# the "publish-new" and "publish-update" scopes.
+name: Publish
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write # to push the tag and create the release
+
+# Never two releases at once; a newer commit waits for the older one.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: What is there to do?
+        id: plan
+        run: |
+          name=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].name')
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+          # crates.io asks for a User-Agent that identifies the caller.
+          status=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "User-Agent: ${GITHUB_REPOSITORY} publish workflow" \
+            "https://crates.io/api/v1/crates/${name}/${version}")
+          echo "${name} ${version}: crates.io answered ${status}"
+          case "$status" in
+            200) publish=false ;;
+            404) publish=true ;;
+            *) echo "::error::cannot tell whether ${name} ${version} is published"; exit 1 ;;
+          esac
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+
+          # The GitHub release is made when the version is published. It is
+          # also made up for if an earlier run published and then failed:
+          # the version is on crates.io, has release notes, but no release.
+          if gh release view "v${version}" > /dev/null 2>&1; then
+            release=false
+          elif [ "$publish" = true ] || python3 .github/scripts/release.py notes "$version" > /dev/null 2>&1; then
+            release=true
+          else
+            release=false
+          fi
+          echo "release=${release}" >> "$GITHUB_OUTPUT"
+          echo "publish: ${publish}, GitHub release: ${release}"
+
+      # Before anything irreversible: a release without notes is an error.
+      - name: Release notes from CHANGELOG.md
+        if: steps.plan.outputs.release == 'true'
+        run: python3 .github/scripts/release.py notes "${{ steps.plan.outputs.version }}" | tee "$RUNNER_TEMP/notes.md"
+
+      - name: Publish to crates.io
+        if: steps.plan.outputs.publish == 'true'
+        run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+      # Creates the tag v<version> on this commit, and the release on it.
+      - name: Tag and GitHub release
+        if: steps.plan.outputs.release == 'true'
+        run: |
+          gh release create "v${{ steps.plan.outputs.version }}" \
+            --target "$GITHUB_SHA" \
+            --title "v${{ steps.plan.outputs.version }}" \
+            --notes-file "$RUNNER_TEMP/notes.md"
