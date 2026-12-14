@@ -9,6 +9,8 @@ section of the new version; its text becomes the release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-14
+
 First release.
 
 - `tt` prints the current stack of pull request branches as one timeline:
