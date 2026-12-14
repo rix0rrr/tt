@@ -74,7 +74,8 @@ const HELP: &[&str] = &[
     "J K      move the selected commit or branch down / up",
     "[ ]      shift the selected branch label down / up",
     "R        restack: put stale branches back on the branches below them",
-    "B        rebase: move the whole stack onto local trunk's tip, and restack",
+    "B        rebase: move the whole stack onto local trunk's tip, and restack;",
+    "         shows the git command and the commits first, and asks",
     "         (does not fetch: f does that, and fast-forwards trunk)",
     "c        continue a stopped rebase (after resolving and `git add`)",
     "u        undo last operation",
@@ -408,6 +409,80 @@ impl App {
         });
     }
 
+    /// Before rebasing onto trunk: show the git command and the commits it
+    /// will replay, and ask.
+    fn prepare_rebase(&mut self) -> Result<()> {
+        if let Some(why) = &self.view.readonly {
+            bail!("{why}");
+        }
+        let op = Op::Restack { upto: None, trunk: true };
+        let stack = self.view.stack.as_ref().context("there is no stack")?;
+        let plan = ops::plan(stack, self.view.layout.as_ref().context("there is no stack")?, &op)?;
+        let Some(rb) = &plan.rebase else {
+            // Nothing to replay (only empty branches): no question to ask.
+            self.prompt = Some(Prompt::Confirm {
+                lines: vec![
+                    format!("Move the stack onto {}? It has no commits to replay.", stack.trunk),
+                    String::new(),
+                    "y: yes    any other key: cancel".into(),
+                ],
+                then: Action::Op(op),
+            });
+            return Ok(());
+        };
+        let short = |sha: &str| sha.chars().take(7).collect::<String>();
+        let commits: Vec<&str> = rb.todo.lines().filter_map(|l| l.strip_prefix("pick ")).collect();
+        let listing = self
+            .git
+            .run(&[&["log", "--no-walk=unsorted", "--format=%H%x09%s"][..], &commits[..]].concat())
+            .unwrap_or_default();
+        let subjects: std::collections::HashMap<&str, &str> = listing.lines().filter_map(|l| l.split_once('\t')).collect();
+        let todo: Vec<String> = rb
+            .todo
+            .lines()
+            .map(|l| match l.strip_prefix("pick ") {
+                Some(sha) => format!("  pick {} {}", short(sha), subjects.get(sha).copied().unwrap_or("")),
+                None => format!("  {l}"),
+            })
+            .collect();
+        let branches = todo.len() - commits.len() + 1;
+        let mut lines = vec![
+            format!("Rebase the stack onto {}? This will run:", stack.trunk),
+            String::new(),
+            format!("  git rebase -i --empty=drop --onto {0} {0} {1}", short(&rb.onto), rb.branch),
+            String::new(),
+            format!(
+                "with this todo list ({} commit{}, {} branch{}):",
+                commits.len(),
+                if commits.len() == 1 { "" } else { "s" },
+                branches,
+                if branches == 1 { "" } else { "es" }
+            ),
+            String::new(),
+        ];
+        // A tall stack does not fit: show both ends.
+        const HEAD: usize = 10;
+        const TAIL: usize = 3;
+        if todo.len() > HEAD + TAIL + 1 {
+            lines.extend(todo[..HEAD].iter().cloned());
+            lines.push(format!("  … {} more lines …", todo.len() - HEAD - TAIL));
+            lines.extend(todo[todo.len() - TAIL..].iter().cloned());
+        } else {
+            lines.extend(todo);
+        }
+        lines.extend([
+            String::new(),
+            format!("Commits whose change {} already contains are left out.", stack.trunk),
+            String::new(),
+            "y: run    any other key: cancel".into(),
+        ]);
+        self.prompt = Some(Prompt::Confirm {
+            lines,
+            then: Action::Op(op),
+        });
+        Ok(())
+    }
+
     fn prepare_submit(&mut self) -> Result<()> {
         let plan = super::submit::plan(&self.git, self.forge.as_ref(), &self.view)?;
         let mut lines = super::submit::describe(&plan);
@@ -624,7 +699,7 @@ impl App {
             ),
             'c' => self.continue_rebase(screen)?,
             'R' => self.run_op(Op::Restack { upto: None, trunk: false }, screen),
-            'B' => self.run_op(Op::Restack { upto: None, trunk: true }, screen),
+            'B' => self.prepare_rebase()?,
             's' => self.run_op(Op::Squash { sha: self.sel_commit()? }, screen),
             'w' => self.run_op(Op::Reword { sha: self.sel_commit()? }, screen),
             'u' => {

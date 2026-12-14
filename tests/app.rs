@@ -328,7 +328,21 @@ fn capital_b_rebases_onto_trunk() {
 
     keys(&mut app, "R");
     assert_eq!(app.msg, "nothing to restack");
+    // B shows the command and what it will replay, and waits for a yes.
     keys(&mut app, "B");
+    let s = screen(&mut app);
+    let has = |text: &str| s.iter().any(|l| l.contains(text));
+    let onto: String = theirs.chars().take(7).collect();
+    assert!(has(&format!("git rebase -i --empty=drop --onto {onto} {onto} c")), "{s:#?}");
+    assert!(has("with this todo list (3 commits, 3 branches):"), "{s:#?}");
+    assert!(
+        has(" a") && has("update-ref refs/heads/a") && has("update-ref refs/heads/b"),
+        "{s:#?}"
+    );
+    keys(&mut app, "n");
+    assert!(!r.git.is_ancestor(&theirs, "a"), "declined: nothing happened");
+
+    keys(&mut app, "By");
     assert_eq!(app.msg, "done (u to undo)");
     assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
     assert!(r.git.is_ancestor(&theirs, "a"));
@@ -356,7 +370,7 @@ fn capital_b_does_not_fetch() {
     // Fetching is its own key; then B has something to do.
     keys(&mut app, "f");
     assert_eq!(r.g(&["rev-parse", "main"]), theirs);
-    keys(&mut app, "B");
+    keys(&mut app, "By");
     assert_eq!(app.msg, "done (u to undo)");
     assert!(r.git.is_ancestor(&theirs, "a"));
     assert_eq!(r.subjects("main..c"), ["a", "b", "c"]);
