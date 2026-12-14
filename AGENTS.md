@@ -28,6 +28,18 @@ cargo fmt
 
 All four must be clean before a commit.
 
+- **Build the binary before saying a change is usable.** The user runs
+  `target/debug/tt` (through a symlink). `cargo test` and `cargo clippy` do
+  not refresh it; `cargo build` does. After building, check that the new
+  behaviour is in that binary.
+- **Never run `cargo package` or `cargo publish --dry-run` against the
+  normal target directory.** Its verification build writes build records
+  into `target/debug` that point at the packaged copy of the sources; from
+  then on `cargo build` reports "Fresh" and keeps producing the binary from
+  that snapshot, whatever changes in `src/`. Use
+  `--target-dir "$(mktemp -d)"`. If it happened: `rm -rf target/package &&
+  cargo clean -p tt`.
+
 ## Rules
 
 - **git is called only from `src/git.rs`**, by spawning the `git` CLI. No
