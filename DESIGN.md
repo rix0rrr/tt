@@ -395,6 +395,30 @@ line, so the commit the operation is about is found again by its position
 not run; finish the rebase and repeat it. Undo then only undoes the
 operation, not the restack before it.
 
+**Rebase and merged branches.** Between the trunk commit the stack forked
+from and the top of the stack there can be commits of branches that were
+merged: under the bottom branch (it still sits on the merged branch) or
+inside it (it was rebased onto trunk before trunk had the merge). `B`
+handles that stretch like this:
+
+- Commits of a branch the forge has merged are **left behind**. Each merged
+  branch covers the commits from the end of the branch below it up to its
+  own tip (the local branch; if that was deleted, the tip the forge's tool
+  last recorded). They are not replayed and patched out, because that does
+  not work: trunk has a merged branch as one squashed commit, and replaying
+  the branch's original commits onto it conflicts as soon as the branch had
+  more than one commit or was rewritten on the forge before merging.
+- If the exact commit that was merged is in local history, only the commits
+  up to it are left behind. Commits above it on that branch were made
+  locally after the merge and are replayed.
+- Everything else in that stretch is replayed, with `--empty=drop`.
+
+This is the rule `gh stack rebase` uses (`docs/gh-stack.md`). Its weak spot:
+when the forge rewrote a pull request before merging it, the merged commit
+is not in local history, so local commits on that branch that were never
+pushed cannot be told apart from merged ones and are left behind too. The
+confirmation lists every commit that is left behind for that reason.
+
 **Restack stashes.** Restack (`R`, and the restack that a checkout triggers)
 does not refuse a dirty tree: it runs `git stash push`, restacks, goes to the
 branch it ends on, and pops the stash there, staged changes still staged. If
@@ -428,7 +452,7 @@ names each branch's own commits and nothing else.) Requires git 2.38.
 | Operation | Effect |
 |---|---|
 | Restack (`R`) | Todo of every branch's `base..tip` from the lowest stale branch up. The bottom branch is never moved: the stack stays on the trunk commit it was on. |
-| Rebase (`B`) | One rebase that moves the whole stack onto local trunk's tip and restacks it in the same go. It does not fetch: fetching (`f`, which also fast-forwards local trunk) is a separate operation. What is replayed: every commit between the trunk commit the stack forked from and the top of the stack, i.e. what is left of removed branches under the stack, then each branch's own commits, bottom to top, with an `update-ref` line after each branch. Before running, `tt` shows the exact `git rebase` command and that todo list (both ends of it for a tall stack) and asks for confirmation. |
+| Rebase (`B`) | One rebase that moves the whole stack onto local trunk's tip and restacks it in the same go. It does not fetch: fetching (`f`, which also fast-forwards local trunk) is a separate operation. Before running, `tt` shows the exact `git rebase` command, the todo list (both ends of it for a tall stack) and the commits it will leave behind, and asks for confirmation. What is replayed and what is not is described under "Rebase and merged branches" below. |
 | Check out (`m`; Enter in `tt m`) | On a branch name: plain `git checkout` below the line. A branch above the line is first restacked **up to and including itself** (branches above it stay stale and the line moves up), then checked out; if that rebase stops, you land on the branch once you finish it, or back where you were if you abort. Uncommitted changes come along, as with a plain checkout (see "Restack stashes"). On a commit: `git checkout --detach`. |
 | Edit the stack (`E`) | `git rebase -i --update-refs` over the whole stack, from the bottom branch's base to the top, in your editor, with git's own todo list. `tt` checks out the top branch first, because `--update-refs` leaves out whichever branch is checked out when the list is written. Afterwards you are back on the branch you started from, and undo restores every branch. |
 | Move commit up/down | Swap with its neighbor. If the neighbor is a branch boundary, the commit changes branch: that is a plain `update-ref` of the label, no rebase. |

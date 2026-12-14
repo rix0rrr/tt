@@ -432,9 +432,13 @@ impl App {
         };
         let short = |sha: &str| sha.chars().take(7).collect::<String>();
         let commits: Vec<&str> = rb.todo.lines().filter_map(|l| l.strip_prefix("pick ")).collect();
+        let layout = self.view.layout.as_ref().context("there is no stack")?;
+        // Only when the stack actually moves onto trunk are these left behind.
+        let left_out: &[String] = if rb.onto == layout.onto { &layout.merged_leftovers } else { &[] };
+        let wanted: Vec<&str> = commits.iter().copied().chain(left_out.iter().map(String::as_str)).collect();
         let listing = self
             .git
-            .run(&[&["log", "--no-walk=unsorted", "--format=%H%x09%s"][..], &commits[..]].concat())
+            .run(&[&["log", "--no-walk=unsorted", "--format=%H%x09%s"][..], &wanted[..]].concat())
             .unwrap_or_default();
         let subjects: std::collections::HashMap<&str, &str> = listing.lines().filter_map(|l| l.split_once('\t')).collect();
         let todo: Vec<String> = rb
@@ -469,6 +473,26 @@ impl App {
             lines.extend(todo[todo.len() - TAIL..].iter().cloned());
         } else {
             lines.extend(todo);
+        }
+        if !left_out.is_empty() {
+            // Shown newest first, like the timeline. These are dropped, so
+            // anything here that was never merged would be lost: let it be seen.
+            let n = left_out.len();
+            lines.extend([
+                String::new(),
+                format!(
+                    "Not replayed: {n} commit{} of branches whose pull requests are merged:",
+                    if n == 1 { "" } else { "s" }
+                ),
+                String::new(),
+            ]);
+            const SHOWN: usize = 8;
+            for sha in left_out.iter().rev().take(SHOWN) {
+                lines.push(format!("  {} {}", short(sha), subjects.get(sha.as_str()).copied().unwrap_or("")));
+            }
+            if n > SHOWN {
+                lines.push(format!("  … {} more …", n - SHOWN));
+            }
         }
         lines.extend([
             String::new(),

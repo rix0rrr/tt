@@ -13,10 +13,12 @@ fn gh_stack(r: &Repo, branches: &[(&str, bool)]) {
     let entries: Vec<String> = branches
         .iter()
         .map(|(name, merged)| {
-            let pr = if *merged {
-                r#", "pullRequest": {"number": 1, "merged": true}"#
-            } else {
-                ""
+            // What was merged is the tag `<name>-merged` if the test made one;
+            // otherwise gh recorded a commit this clone does not have.
+            let merged_head = r.git.rev(&format!("refs/tags/{name}-merged")).unwrap_or_else(|| "0".repeat(40));
+            let pr = match merged {
+                true => format!(r#", "pullRequest": {{"number": 1, "merged": true, "mergedHead": "{merged_head}"}}"#),
+                false => String::new(),
             };
             let entry = format!(r#"{{"branch": "{name}", "base": "{below}"{pr}}}"#);
             // Like gh after a rebase: the next branch sits on the last unmerged one.
@@ -249,36 +251,129 @@ fn merged_branch_whose_commits_are_still_here_is_shown_grayed() {
     assert!(view(&r).rows.iter().all(|r| r.label.as_ref().is_none_or(|l| !l.merged)));
 }
 
-#[test]
-fn needs_rebase_shows_once_trunk_has_what_a_merged_branch_carried() {
-    use tt::model::Kind;
-    let needs_rebase = |v: &View| v.rows.iter().any(|r| r.kind == Kind::RebaseLine);
-    let r = stack3("c");
-    // `a` has a second commit that never made it into its pull request.
-    r.g(&["checkout", "-q", "a"]);
-    r.commit("extra.txt", "x\n", "a-extra");
-    r.g(&["rebase", "-q", "--update-refs", "a", "c"]);
-    // The pull request of `a` was squash-merged; gh knows, local main does not yet.
-    gh_stack(&r, &[("a", true), ("b", false), ("c", false)]);
-    let v = view(&r);
-    assert_eq!(names(&v), ["b", "c"]);
-    assert!(!needs_rebase(&v), "nothing to rebase onto yet");
+fn needs_rebase(v: &View) -> bool {
+    v.rows.iter().any(|r| r.kind == tt::model::Kind::RebaseLine)
+}
 
-    // Trunk catches up (as after a fetch).
-    r.g(&["checkout", "-q", "main"]);
-    r.commit("a.txt", "a\n", "a (#1)");
-    r.g(&["checkout", "-q", "c"]);
-    let v = view(&r);
-    assert!(needs_rebase(&v));
-
+fn rebase_onto_trunk(r: &Repo) {
+    let v = view(r);
     let stack = v.stack.unwrap();
     let plan = ops::plan(&stack, &v.layout.unwrap(), &Op::Restack { upto: None, trunk: true }).unwrap();
     ops::execute(&r.git, github().as_ref(), &stack, &plan).unwrap();
-    // The merged commit is gone because trunk has it; the one that was never merged stays.
-    assert_eq!(r.subjects("main..c"), ["a-extra", "b", "c"]);
+}
+
+/// main <- a (two commits) <- b <- c, with `c` checked out.
+fn stack_on_a_two_commit_branch() -> Repo {
+    let r = Repo::new();
+    r.branch("a");
+    r.commit("a.txt", "a\nmore\n", "a: second thought");
+    r.branch("b");
+    r.branch("c");
+    r
+}
+
+/// As GitHub does it: one commit on main with everything `a` changed.
+fn squash_a_into_main(r: &Repo) {
+    r.g(&["checkout", "-q", "main"]);
+    r.commit("a.txt", "a\nmore\n", "a (#1)");
+    r.g(&["checkout", "-q", "c"]);
+}
+
+/// `seen_before`: tt saw the stack while `a` was still open, so it remembers
+/// that `b` sits on `a`. Otherwise it goes by gh, which says `b` sits on main.
+fn merged_branch_is_left_behind(seen_before: bool) {
+    let r = stack_on_a_two_commit_branch();
+    if seen_before {
+        gh_stack(&r, &[("a", false), ("b", false), ("c", false)]);
+        view(&r);
+    }
+    // GitHub rewrote the pull request before merging it, as it does when the
+    // PRs below it land: the merged commit is not one this clone has.
+    gh_stack(&r, &[("a", true), ("b", false), ("c", false)]);
+    assert!(!needs_rebase(&view(&r)), "nothing to rebase onto yet");
+    squash_a_into_main(&r);
+
+    let v = view(&r);
+    assert_eq!(names(&v), ["b", "c"]);
+    assert!(needs_rebase(&v));
+    let layout = v.layout.as_ref().unwrap();
+    assert_eq!(layout.merged_leftovers.len(), 2, "both commits of `a` are known to be merged");
+    assert!(layout.leftovers.is_empty());
+    let plan = ops::plan(v.stack.as_ref().unwrap(), layout, &Op::Restack { upto: None, trunk: true }).unwrap();
+    assert_eq!(
+        plan.rebase.unwrap().todo.lines().filter(|l| l.starts_with("pick")).count(),
+        2,
+        "only b and c are replayed"
+    );
+
+    // Replaying `a`'s two commits onto the squashed result would conflict:
+    // the first adds a file that main already has in its final form.
+    rebase_onto_trunk(&r);
+    assert_eq!(r.subjects("main..c"), ["b", "c"]);
     let v = view(&r);
     assert!(!needs_rebase(&v));
     assert!(v.rows.iter().all(|r| r.label.as_ref().is_none_or(|l| !l.merged)));
+}
+
+#[test]
+fn rebase_leaves_a_merged_branch_under_the_stack_behind() {
+    merged_branch_is_left_behind(true);
+}
+
+#[test]
+fn rebase_leaves_a_merged_branch_inside_the_bottom_branch_behind() {
+    merged_branch_is_left_behind(false);
+}
+
+#[test]
+fn rebase_keeps_local_commits_made_after_what_was_merged() {
+    let r = stack_on_a_two_commit_branch();
+    // The pull request was merged as it stood after the first commit of `a`;
+    // the second commit was never pushed.
+    r.g(&["tag", "a-merged", "a~1"]);
+    gh_stack(&r, &[("a", true), ("b", false), ("c", false)]);
+    r.g(&["checkout", "-q", "main"]);
+    r.commit("a.txt", "a\n", "a (#1)");
+    r.g(&["checkout", "-q", "c"]);
+
+    let v = view(&r);
+    let layout = v.layout.as_ref().unwrap();
+    assert_eq!(layout.merged_leftovers.len(), 1);
+    rebase_onto_trunk(&r);
+    assert_eq!(
+        r.subjects("main..c"),
+        ["a: second thought", "b", "c"],
+        "the unmerged commit is not lost"
+    );
+}
+
+#[test]
+fn rebase_confirmation_lists_what_is_left_behind() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use tt::ui::app::{App, Mode, Screen};
+    struct NoScreen;
+    impl Screen for NoScreen {
+        fn suspend(&mut self) {}
+        fn resume(&mut self) {}
+    }
+    let r = stack_on_a_two_commit_branch();
+    gh_stack(&r, &[("a", true), ("b", false), ("c", false)]);
+    squash_a_into_main(&r);
+    let mut app = App::new(r.git.clone(), github(), Mode::Edit);
+    app.key('B', &mut NoScreen);
+    let area = Rect::new(0, 0, 100, 30);
+    let mut buf = Buffer::empty(area);
+    app.render(area, &mut buf);
+    let lines: Vec<String> = (0..30)
+        .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect();
+    let has = |text: &str| lines.iter().any(|l| l.contains(text));
+    assert!(has("with this todo list (2 commits, 2 branches):"), "{lines:#?}");
+    assert!(
+        has("Not replayed: 2 commits of branches whose pull requests are merged:"),
+        "{lines:#?}"
+    );
+    assert!(has("a: second thought"), "the commits that are dropped are named: {lines:#?}");
 }
 
 #[test]

@@ -198,6 +198,30 @@ Consequences for tt:
 - tt cannot see a stack on GitHub that is not in the local catalog. After
   cloning, run `gh stack checkout <pr>` once.
 
+### Rebasing above merged branches
+
+How `gh stack rebase` decides where a branch's own commits start when the
+branch below it was merged (`resolveMergedRebaseOldBase`, v0.3.0): [src]
+
+1. If the PR head that was merged (`mergedHead`) is in the branch's history,
+   cut there. Local commits above it are kept.
+2. Otherwise, if the merged branch's local tip is in the branch's history,
+   cut there: everything of the merged branch is dropped.
+3. Otherwise the recorded base or the fork point.
+
+Case 2 is the common one after the first merge in a stack: GitHub rebases
+the remaining PRs on the server when a PR below lands, so their merged heads
+are commits a local clone never had. [seen in use: of six merged branches in
+one stack, only the bottom one had a `mergedHead` equal to the local tip;
+the other five were not in the repository at all]
+
+Replaying the merged branch's commits and relying on git to notice they are
+already upstream does not work: trunk has the branch as one squashed commit.
+[seen in use: 18 commits of six merged branches replayed onto trunk; the
+first one conflicted. The five commits of the two open branches applied
+cleanly in a trial merge.] tt follows gh's rule and lists what it leaves
+behind.
+
 ## 5. Pull request text
 
 How `submit` fills a **new** PR (v0.3.0): [src]

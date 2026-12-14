@@ -39,6 +39,18 @@ pub struct SubmitPlan {
     pub moves_checkout: bool,
 }
 
+/// A branch whose pull request was merged.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Merged {
+    pub branch: String,
+    /// The commit that was merged (the pull request's head at that moment),
+    /// if the forge recorded it.
+    pub merged_head: Option<String>,
+    /// The branch's local tip when the forge's tool last saw it, if recorded.
+    /// Lets a branch be recognized after it was deleted locally.
+    pub last_tip: Option<String>,
+}
+
 pub trait Forge {
     /// The forge's stack containing `branch`, if any. Read-only.
     fn import(&self, git: &Git, branch: &str) -> Result<Option<Stack>>;
@@ -47,7 +59,7 @@ pub trait Forge {
         HashMap::new()
     }
     /// Branches whose pull request the forge has merged.
-    fn merged_branches(&self, _git: &Git) -> Vec<String> {
+    fn merged(&self, _git: &Git) -> Vec<Merged> {
         Vec::new()
     }
     /// The command that continues the rebase in progress, if it was started by

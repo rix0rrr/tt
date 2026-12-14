@@ -59,7 +59,9 @@ fn edit_mode_restacks_moves_and_adds_a_branch() {
             .position(|l| l.contains(text))
             .unwrap_or_else(|| panic!("{text} not in {s:#?}"))
     };
-    assert!(row(" b ") < row("─(needs restack: R)─") && row("─(needs restack: R)─") < row("a2"));
+    // (Match the subject at the end of the line: "a2" can also occur in a commit id.)
+    let a2 = s.iter().position(|l| l.ends_with(" a2")).unwrap();
+    assert!(row(" b ") < row("─(needs restack: R)─") && row("─(needs restack: R)─") < a2);
 
     keys(&mut app, "R");
     assert_eq!(app.msg, "done (u to undo)");

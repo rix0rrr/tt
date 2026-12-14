@@ -3,7 +3,7 @@
 //! `.git/gh-stack` is read here and never written: it changes only through
 //! `gh stack` commands.
 
-use super::{Forge, Step, SubmitPlan};
+use super::{Forge, Merged, Step, SubmitPlan};
 use crate::git::{Git, read};
 use crate::state::{Branch, Stack};
 use anyhow::{Context, Result, bail};
@@ -39,13 +39,18 @@ struct GhBranch {
     branch: String,
     #[serde(default)]
     base: String,
+    #[serde(default)]
+    head: String,
     pull_request: Option<GhPr>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
 struct GhPr {
     #[serde(default)]
     merged: bool,
+    #[serde(default)]
+    merged_head: String,
     #[serde(default)]
     url: String,
 }
@@ -317,15 +322,19 @@ impl Forge for GitHub {
         catalog(git).ok().flatten().map(|c| request_urls(&c)).unwrap_or_default()
     }
 
-    fn merged_branches(&self, git: &Git) -> Vec<String> {
-        let merged = |b: &&GhBranch| b.pull_request.as_ref().is_some_and(|p| p.merged);
+    fn merged(&self, git: &Git) -> Vec<Merged> {
+        let some = |s: &String| (!s.is_empty()).then(|| s.clone());
         let catalog = catalog(git).ok().flatten();
-        catalog
-            .iter()
-            .flat_map(|c| &c.stacks)
-            .flat_map(|s| &s.branches)
-            .filter(merged)
-            .map(|b| b.branch.clone())
+        let branches = catalog.iter().flat_map(|c| &c.stacks).flat_map(|s| &s.branches);
+        branches
+            .filter_map(|b| {
+                let pr = b.pull_request.as_ref().filter(|p| p.merged)?;
+                Some(Merged {
+                    branch: b.branch.clone(),
+                    merged_head: some(&pr.merged_head),
+                    last_tip: some(&b.head),
+                })
+            })
             .collect()
     }
 

@@ -1,6 +1,6 @@
 //! What the timeline shows: rows built from the stack, git and rebase state.
 
-use crate::forge::Forge;
+use crate::forge::{Forge, Merged};
 use crate::git::{Git, Graph, Snapshot};
 use crate::ops::{LBranch, Layout};
 use crate::rebase::{self, Item, RebaseState};
@@ -105,7 +105,7 @@ pub struct View {
 /// What the forge knows about branches, beyond the stack itself.
 struct ForgeInfo {
     urls: HashMap<String, String>,
-    merged: Vec<String>,
+    merged: Vec<Merged>,
 }
 
 fn short(sha: &str) -> String {
@@ -125,33 +125,65 @@ fn commit(git: &Git, snap: &Snapshot, graph: &Graph, sha: &str) -> Commit {
 }
 
 /// Commits and tips of every branch, bottom to top.
-pub fn layout(stack: &Stack, snap: &Snapshot, graph: &Graph) -> Layout {
+pub fn layout(stack: &Stack, snap: &Snapshot, graph: &Graph, merged: &[Merged]) -> Layout {
+    let branches: Vec<LBranch> = stack
+        .branches
+        .iter()
+        .map(|b| {
+            let tip = snap.tip(&b.name).unwrap_or_default().to_string();
+            let mut commits: Vec<String> = match b.base.is_empty() {
+                true => vec![],
+                false => graph.range(&b.base, &tip).into_iter().map(|(sha, ..)| sha.to_string()).collect(),
+            };
+            commits.reverse();
+            LBranch {
+                name: b.name.clone(),
+                base: b.base.clone(),
+                tip,
+                commits,
+            }
+        })
+        .collect();
+
+    // What sits between trunk and the bottom branch, bottom to top.
     let bottom_base = stack.branches.first().map(|b| b.base.as_str()).filter(|b| !b.is_empty());
-    let mut leftovers: Vec<String> = bottom_base
+    let mut under: Vec<String> = bottom_base
         .map(|base| graph.range("", base).into_iter().map(|(sha, ..)| sha.to_string()).collect())
         .unwrap_or_default();
-    leftovers.reverse();
+    under.reverse();
+
+    // Commits of branches the forge has merged can be under the bottom branch
+    // (it still sits on the merged branch) or inside it (it was rebased onto
+    // trunk before trunk had the merge). Look at both stretches as one line.
+    let line: Vec<&String> = under.iter().chain(branches.first().into_iter().flat_map(|b| &b.commits)).collect();
+    let at = |sha: &str| line.iter().position(|c| c.as_str() == sha);
+    // Each merged branch covers the stretch from the end of the one below it
+    // up to its own tip. If the exact commit that was merged is in there,
+    // only that much is covered: what is above it was added locally later.
+    let mut tips: Vec<(usize, Option<usize>)> = merged
+        .iter()
+        .filter_map(|m| {
+            let known = [snap.tip(&m.branch), m.last_tip.as_deref(), m.merged_head.as_deref()];
+            let tip = known.into_iter().flatten().filter_map(at).max()?;
+            Some((tip, m.merged_head.as_deref().and_then(at)))
+        })
+        .collect();
+    tips.sort();
+    let mut merged_leftovers = vec![];
+    let mut from = 0;
+    for (tip, merged_head) in tips {
+        let covered_to = merged_head.filter(|h| *h >= from).unwrap_or(tip);
+        if from <= covered_to {
+            merged_leftovers.extend(line[from..=covered_to].iter().map(|c| c.to_string()));
+        }
+        from = from.max(tip + 1);
+    }
+    let leftovers = under.iter().filter(|c| !merged_leftovers.contains(c)).cloned().collect();
     Layout {
         leftovers,
+        merged_leftovers,
         onto: snap.tip(&stack.trunk).unwrap_or_default().to_string(),
-        branches: stack
-            .branches
-            .iter()
-            .map(|b| {
-                let tip = snap.tip(&b.name).unwrap_or_default().to_string();
-                let mut commits: Vec<String> = match b.base.is_empty() {
-                    true => vec![],
-                    false => graph.range(&b.base, &tip).into_iter().map(|(sha, ..)| sha.to_string()).collect(),
-                };
-                commits.reverse();
-                LBranch {
-                    name: b.name.clone(),
-                    base: b.base.clone(),
-                    tip,
-                    commits,
-                }
-            })
-            .collect(),
+        branches,
     }
 }
 
@@ -239,7 +271,7 @@ fn stack_rows(
     // A branch merged on the forge leaves the stack. If local trunk has not
     // caught up, its commits are still in the branch above; label them, so it
     // is clear what they are. They are grayed and cannot be operated on.
-    for name in &forge.merged {
+    for name in forge.merged.iter().map(|m| &m.branch) {
         let Some(at) = snap
             .tip(name)
             .and_then(|tip| rows.iter().position(|r| r.label.is_none() && r.sha() == Some(tip)))
@@ -390,7 +422,7 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
     view.rebase = rebase::load(git);
     let info = ForgeInfo {
         urls: forge.request_urls(git),
-        merged: forge.merged_branches(git),
+        merged: forge.merged(git),
     };
 
     // One `git log` covers the stack's branches, their remote counterparts and HEAD.
@@ -428,7 +460,7 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
         let below = view
             .stack
             .as_ref()
-            .map(|s| stack_rows(git, &snap, &graph, s, &layout(s, &snap, &graph), &info, None))
+            .map(|s| stack_rows(git, &snap, &graph, s, &layout(s, &snap, &graph, &info.merged), &info, None))
             .unwrap_or_default();
         view.rows = rebase_rows(git, &snap, &graph, rb, below);
         return Ok(view);
@@ -438,7 +470,7 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
             .push("No stack here. Check out a branch that is not trunk, or add branches with `tt e`.".into());
         return Ok(view);
     };
-    let layout = layout(stack, &snap, &graph);
+    let layout = layout(stack, &snap, &graph, &info.merged);
     view.rows = stack_rows(git, &snap, &graph, stack, &layout, &info, Some(&mut view.notes));
     let has_merge = layout
         .branches

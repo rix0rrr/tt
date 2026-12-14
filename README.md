@@ -87,8 +87,8 @@ the selected file or hunk.
   newer trunk; `B` does, onto your local trunk (`f` fetches and
   fast-forwards it). A **(needs rebase: B)** line shows above trunk only
   when the stack still carries commits of a branch that has been merged, not
-  every time trunk moves. Rebasing drops the commits trunk already has and
-  keeps any that were never merged.
+  every time trunk moves. Rebasing leaves the commits of merged branches
+  behind and replays the rest; it shows you both lists and asks first.
 - **Stale branches** (above the line) do not get in the way of changes below
   the line. An operation that does reach up there restacks first, by itself.
 - **Conflicts.** If a rebase stops, `tt` shows where it stopped and what is
