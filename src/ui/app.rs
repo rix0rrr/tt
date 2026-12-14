@@ -434,7 +434,7 @@ impl App {
         let commits: Vec<&str> = rb.todo.lines().filter_map(|l| l.strip_prefix("pick ")).collect();
         let layout = self.view.layout.as_ref().context("there is no stack")?;
         // Only when the stack actually moves onto trunk are these left behind.
-        let left_out: &[String] = if rb.onto == layout.onto { &layout.merged_leftovers } else { &[] };
+        let left_out: &[String] = if rb.onto == layout.onto { &layout.left_behind } else { &[] };
         let wanted: Vec<&str> = commits.iter().copied().chain(left_out.iter().map(String::as_str)).collect();
         let listing = self
             .git
@@ -481,7 +481,7 @@ impl App {
             lines.extend([
                 String::new(),
                 format!(
-                    "Not replayed: {n} commit{} of branches whose pull requests are merged:",
+                    "Not replayed: {n} commit{} of branches that are merged or were removed from under the stack:",
                     if n == 1 { "" } else { "s" }
                 ),
                 String::new(),

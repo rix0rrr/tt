@@ -297,7 +297,7 @@ fn merged_branch_is_left_behind(seen_before: bool) {
     assert_eq!(names(&v), ["b", "c"]);
     assert!(needs_rebase(&v));
     let layout = v.layout.as_ref().unwrap();
-    assert_eq!(layout.merged_leftovers.len(), 2, "both commits of `a` are known to be merged");
+    assert_eq!(layout.left_behind.len(), 2, "both commits of `a` are known to be merged");
     assert!(layout.leftovers.is_empty());
     let plan = ops::plan(v.stack.as_ref().unwrap(), layout, &Op::Restack { upto: None, trunk: true }).unwrap();
     assert_eq!(
@@ -338,7 +338,7 @@ fn rebase_keeps_local_commits_made_after_what_was_merged() {
 
     let v = view(&r);
     let layout = v.layout.as_ref().unwrap();
-    assert_eq!(layout.merged_leftovers.len(), 1);
+    assert_eq!(layout.left_behind.len(), 1);
     rebase_onto_trunk(&r);
     assert_eq!(
         r.subjects("main..c"),
@@ -370,7 +370,7 @@ fn rebase_confirmation_lists_what_is_left_behind() {
     let has = |text: &str| lines.iter().any(|l| l.contains(text));
     assert!(has("with this todo list (2 commits, 2 branches):"), "{lines:#?}");
     assert!(
-        has("Not replayed: 2 commits of branches whose pull requests are merged:"),
+        has("Not replayed: 2 commits of branches that are merged or were removed"),
         "{lines:#?}"
     );
     assert!(has("a: second thought"), "the commits that are dropped are named: {lines:#?}");

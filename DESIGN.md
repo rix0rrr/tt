@@ -395,29 +395,33 @@ line, so the commit the operation is about is found again by its position
 not run; finish the rebase and repeat it. Undo then only undoes the
 operation, not the restack before it.
 
-**Rebase and merged branches.** Between the trunk commit the stack forked
-from and the top of the stack there can be commits of branches that were
-merged: under the bottom branch (it still sits on the merged branch) or
-inside it (it was rebased onto trunk before trunk had the merge). `B`
-handles that stretch like this:
+**Rebase and merged branches.** `B` replays the stack **from the base that
+was remembered for its bottom branch**: `rebase --onto <trunk> <base>`. What
+is under that base is left behind. Commits are only ever under the bottom
+branch because a branch that used to be there was merged, deleted or removed
+as gone, so trunk has that work, as one squashed commit per branch. Replaying
+those commits onto trunk instead, and counting on git to notice they are
+already there, does not work: it conflicts as soon as a merged branch had
+more than one commit or was rewritten on the forge before merging.
 
-- Commits of a branch the forge has merged are **left behind**. Each merged
+Two refinements, both from what the forge knows about merged branches:
+
+- **Merged commits inside the bottom branch are left behind as well.** After
+  `gh stack rebase` runs before local trunk has a merge, the bottom branch
+  sits on trunk and still contains the merged branch's commits. A merged
   branch covers the commits from the end of the branch below it up to its
   own tip (the local branch; if that was deleted, the tip the forge's tool
-  last recorded). They are not replayed and patched out, because that does
-  not work: trunk has a merged branch as one squashed commit, and replaying
-  the branch's original commits onto it conflicts as soon as the branch had
-  more than one commit or was rewritten on the forge before merging.
-- If the exact commit that was merged is in local history, only the commits
-  up to it are left behind. Commits above it on that branch were made
-  locally after the merge and are replayed.
-- Everything else in that stretch is replayed, with `--empty=drop`.
+  last recorded).
+- **Commits made after the merged commit are replayed.** If the exact commit
+  that was merged is in local history, only the commits up to it are left
+  behind; what is above it on that branch was added locally later and trunk
+  cannot have it. Usually the merged commit is not in local history (the
+  forge rewrites the remaining pull requests when a lower one lands), and
+  then a commit that was added to a merged branch and never pushed is left
+  behind with the rest.
 
-This is the rule `gh stack rebase` uses (`docs/gh-stack.md`). Its weak spot:
-when the forge rewrote a pull request before merging it, the merged commit
-is not in local history, so local commits on that branch that were never
-pushed cannot be told apart from merged ones and are left behind too. The
-confirmation lists every commit that is left behind for that reason.
+The confirmation lists every commit that is left behind. This is also what
+`gh stack rebase` does (`docs/gh-stack.md`).
 
 **Restack stashes.** Restack (`R`, and the restack that a checkout triggers)
 does not refuse a dirty tree: it runs `git stash push`, restacks, goes to the

@@ -273,23 +273,31 @@ fn deleted_bottom_branch_is_dropped_by_a_rebase_onto_trunk() {
 }
 
 #[test]
-fn rebase_onto_trunk_keeps_commits_of_a_removed_branch_that_trunk_lacks() {
-    let r = stack3("a");
-    r.commit("extra.txt", "x\n", "a-extra"); // never part of what got merged
-    r.g(&["rebase", "-q", "--update-refs", "a", "c"]);
+fn rebase_onto_trunk_starts_at_the_remembered_base() {
+    let r = Repo::new();
+    r.branch("a");
+    r.commit("a.txt", "a\nmore\n", "a: second thought");
+    r.branch("b");
+    r.branch("c");
+    // `a` was squash-merged: one commit on main with both of its changes.
     r.g(&["checkout", "-q", "main"]);
-    r.commit("a.txt", "a\n", "a (squashed)");
+    r.commit("a.txt", "a\nmore\n", "a (squashed)");
     r.g(&["checkout", "-q", "c"]);
     view(&r);
     run(&r, Op::DeleteGone { name: "a".into() });
-    assert!(needs_rebase(&view(&r)));
-    run(&r, Op::Restack { upto: None, trunk: true });
+    let v = view(&r);
+    assert!(needs_rebase(&v));
     assert_eq!(
-        r.subjects("main..c"),
-        ["a-extra", "b", "c"],
-        "the merged commit is dropped, the unmerged one is not lost"
+        v.layout.as_ref().unwrap().left_behind.len(),
+        2,
+        "what was under `b` is listed as left behind"
     );
-    assert_eq!(r.subjects("main..b"), ["a-extra", "b"]);
+
+    // Only `b` and `c` are replayed, from where `b` started. Replaying `a`'s
+    // commits onto their own squashed result would conflict.
+    assert_eq!(run(&r, Op::Restack { upto: None, trunk: true }), Outcome::Done);
+    assert_eq!(r.subjects("main..c"), ["b", "c"]);
+    assert_eq!(r.subjects("main..b"), ["b"]);
 }
 
 #[test]

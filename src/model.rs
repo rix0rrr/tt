@@ -169,19 +169,29 @@ pub fn layout(stack: &Stack, snap: &Snapshot, graph: &Graph, merged: &[Merged]) 
         })
         .collect();
     tips.sort();
-    let mut merged_leftovers = vec![];
+    // By default: what is under the bottom branch is left behind (the stack
+    // is replayed from the base that was remembered for the bottom branch),
+    // and the bottom branch's own commits are replayed.
+    let mut replayed: Vec<bool> = (0..line.len()).map(|i| i >= under.len()).collect();
     let mut from = 0;
     for (tip, merged_head) in tips {
         let covered_to = merged_head.filter(|h| *h >= from).unwrap_or(tip);
-        if from <= covered_to {
-            merged_leftovers.extend(line[from..=covered_to].iter().map(|c| c.to_string()));
+        for (i, r) in replayed.iter_mut().enumerate().take(tip + 1).skip(from) {
+            *r = i > covered_to;
         }
         from = from.max(tip + 1);
     }
-    let leftovers = under.iter().filter(|c| !merged_leftovers.contains(c)).cloned().collect();
+    let picked = |want: bool| {
+        line.iter()
+            .zip(&replayed)
+            .filter(move |(_, r)| **r == want)
+            .map(|(c, _)| c.to_string())
+    };
+    let left_behind: Vec<String> = picked(false).collect();
+    let leftovers = picked(true).filter(|c| under.contains(c)).collect();
     Layout {
         leftovers,
-        merged_leftovers,
+        left_behind,
         onto: snap.tip(&stack.trunk).unwrap_or_default().to_string(),
         branches,
     }

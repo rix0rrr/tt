@@ -21,13 +21,15 @@ pub struct Layout {
     /// Tip of trunk.
     pub onto: String,
     pub branches: Vec<LBranch>,
-    /// Commits between trunk and the bottom branch's base, bottom to top,
-    /// that a rebase onto trunk has to replay: what is left of branches that
-    /// used to be under the stack and is not known to be merged.
+    /// Commits under the bottom branch that a rebase onto trunk replays all
+    /// the same: they were added to a merged branch after the commit that
+    /// was merged, so trunk cannot have them. Bottom to top. Usually empty.
     pub leftovers: Vec<String>,
-    /// Commits in that same stretch that belong to branches the forge has
-    /// merged. A rebase onto trunk leaves them behind: trunk has them.
-    pub merged_leftovers: Vec<String>,
+    /// Commits a rebase onto trunk leaves behind, bottom to top: everything
+    /// else under the bottom branch (the branches that were there are merged
+    /// or removed; the stack is replayed from the bottom branch's base), and
+    /// commits of merged branches inside the bottom branch.
+    pub left_behind: Vec<String>,
 }
 
 impl Layout {
@@ -350,14 +352,13 @@ pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
             };
             let mut todo = String::new();
             if *trunk && first == 0 {
-                // Moving onto trunk: commits of branches the forge has merged
-                // stay behind (`merged_leftovers`). Whatever else is left
-                // under the stack is replayed rather than assumed merged; the
-                // rebase drops a commit whose change trunk already contains.
+                // Moving onto trunk: the stack is replayed from the bottom
+                // branch's base, so what is under it stays behind. The
+                // exception is `leftovers` (see `Layout`).
                 layout.leftovers.iter().for_each(|sha| todo += &format!("pick {sha}\n"));
             }
             // Merged commits can also sit inside the bottom branch.
-            let stays_behind = |sha: &String| *trunk && first == 0 && layout.merged_leftovers.contains(sha);
+            let stays_behind = |sha: &String| *trunk && first == 0 && layout.left_behind.contains(sha);
             for (i, (name, cs)) in seq.iter().enumerate().take(end).skip(first) {
                 p.stack.branches[i].base = String::new();
                 cs.iter()
@@ -423,7 +424,7 @@ pub fn plan(stack: &Stack, layout: &Layout, op: &Op) -> Result<Plan> {
             onto: layout.onto.clone(),
             branches: layout.branches[..first].to_vec(),
             leftovers: layout.leftovers.clone(),
-            merged_leftovers: layout.merged_leftovers.clone(),
+            left_behind: layout.left_behind.clone(),
         };
         let Ok(mut p) = plan(&lower_stack, &lower_layout, op) else {
             bail!(RESTACK_FIRST);
@@ -841,7 +842,7 @@ mod tests {
             onto: "t".into(),
             branches: vec![b("a", "t", &["a1", "a2"]), b("b", "a2", &["b1", "b2"])],
             leftovers: vec![],
-            merged_leftovers: vec![],
+            left_behind: vec![],
         };
         let stack = Stack {
             trunk: "main".into(),
@@ -1130,18 +1131,20 @@ mod tests {
         let (s, l) = fixture();
         assert!(plan(&s, &l, &Op::Restack { upto: None, trunk: true }).is_err());
 
-        // A stack sitting on what is left of a removed branch replays that too
-        // (the rebase drops what trunk already has); a plain restack does not.
+        // A stack sitting on what is left of a removed branch is replayed from
+        // its own base: what is under it stays behind.
         let (s, mut l) = fixture();
         l.onto = "t2".into();
         l.branches[0].base = "gone2".into();
-        l.leftovers = vec!["gone1".into(), "gone2".into()];
+        l.left_behind = vec!["gone1".into(), "gone2".into()];
         let rb = plan(&s, &l, &Op::Restack { upto: None, trunk: true }).unwrap().rebase.unwrap();
-        assert!(rb.todo.starts_with("pick gone1\npick gone2\npick a1\n"), "{}", rb.todo);
+        assert!(rb.todo.starts_with("pick a1\npick a2\n"), "{}", rb.todo);
 
-        // Commits of branches the forge has merged stay behind, wherever they are.
+        // Two refinements: a commit under the stack known to be newer than
+        // what was merged is replayed, and merged commits inside the bottom
+        // branch are not.
         l.leftovers = vec!["gone2".into()];
-        l.merged_leftovers = vec!["gone1".into(), "a1".into()];
+        l.left_behind = vec!["gone1".into(), "a1".into()];
         let rb = plan(&s, &l, &Op::Restack { upto: None, trunk: true }).unwrap().rebase.unwrap();
         assert!(rb.todo.starts_with("pick gone2\npick a2\nupdate-ref refs/heads/a\n"), "{}", rb.todo);
     }
