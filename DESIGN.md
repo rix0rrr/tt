@@ -186,8 +186,10 @@ by running `gh stack` commands.
 - **plan_submit** compares tt's branch list `T` with the gh stack `G` and
   picks one of four command sequences (`docs/gh-stack.md` §4):
   1. no `G`: `gh stack init`, then `gh stack submit`;
-  2. `G == T`: `gh stack submit` (history rewrites need nothing more,
-     because gh repairs its own base shas);
+  2. `G == T`: history rewrites need no change to gh's record, because gh
+     repairs its own base shas. If the stack is on GitHub and every branch
+     has its pull request, `gh stack push` alone; `gh stack submit` would
+     find nothing more to do. Otherwise the full publish steps;
   3. `T` extends `G` at the top: `gh stack add` for each new branch, then
      `gh stack submit`;
   4. otherwise the stack on GitHub has to be replaced, because GitHub can
@@ -197,8 +199,9 @@ by running `gh stack` commands.
      stack is gone for seconds and no pull request is pointed at trunk on
      the way. For branches that swap places: `gh stack unstack` first, point
      the affected pull requests at trunk, then `gh stack init` and publish.
-  Each sequence ends with the same three steps: `gh stack push`, create
-  the missing pull requests, `gh stack submit`.
+  Apart from the push-only case, each sequence ends with the same three
+  steps: `gh stack push`, create the missing pull requests, `gh stack
+  submit`.
 - **Which branches get a new pull request** is decided when the plan is
   made, so the confirmation lists them by name: those with no open and no
   merged pull request on GitHub (one request for the whole stack). The

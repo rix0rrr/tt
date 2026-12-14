@@ -214,8 +214,20 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr], rep
     };
     let g_names: Vec<String> = g.active().iter().map(|b| b.branch.clone()).collect();
     if g.trunk.branch == stack.trunk && g_names == t {
+        // Nothing about the stack's make-up changed. If it is on GitHub and
+        // every branch already has its pull request, `gh stack push` is all
+        // there is to do: it pushes, and refreshes gh's own record (PR
+        // states, head and base commits). `gh stack submit` would push the
+        // same way and then find nothing to create, retarget or link
+        // (docs/gh-stack.md §4).
+        let complete = g.number != 0 && pairs.is_empty() && g.active().iter().all(|b| b.pull_request.is_some());
+        let steps = if complete {
+            vec![Step::Run(argv(&["gh", "stack", "push"]))]
+        } else {
+            publish(vec![])
+        };
         return Ok(SubmitPlan {
-            steps: publish(vec![]),
+            steps,
             ..Default::default()
         });
     }
@@ -596,13 +608,32 @@ mod tests {
     }
 
     #[test]
-    fn same_branches_just_submit() {
+    fn same_branches_only_push_when_nothing_is_missing() {
         let c = parse(SUBMITTED).unwrap();
-        let p = plan(Some(&c), &stack(&["a", "b"]), "a", &[], &repo()).unwrap();
+        let pr = |n, head: &str| Pr {
+            number: n,
+            state: "OPEN".into(),
+            head_ref_name: head.into(),
+            base_ref_name: "main".into(),
+        };
+        // On GitHub, every branch has its pull request: a push is the whole job.
+        let p = plan(Some(&c), &stack(&["a", "b"]), "a", &[pr(1, "a"), pr(2, "b")], &repo()).unwrap();
+        assert_eq!(p.steps, [Step::Run(argv(&["gh", "stack", "push"]))]);
+        assert!(!p.moves_checkout && !p.replaces_remote);
+
+        // A pull request is missing: create it, and submit to link it into the stack.
+        let p = plan(Some(&c), &stack(&["a", "b"]), "a", &[pr(1, "a")], &repo()).unwrap();
         assert_eq!(cmds(&p), ["gh stack push", "gh stack submit"]);
-        let pairs = vec![("a".to_string(), "main".to_string()), ("b".to_string(), "a".to_string())];
-        assert_eq!(p.steps[1], Step::CreateRequests(pairs), "between push and submit");
-        assert!(!p.moves_checkout);
+        assert_eq!(
+            p.steps[1],
+            Step::CreateRequests(vec![("b".to_string(), "a".to_string())]),
+            "between push and submit"
+        );
+
+        // Never submitted (no stack on GitHub yet): submit has to create it.
+        let local = parse(LOCAL_ONLY).unwrap();
+        let p = plan(Some(&local), &stack(&["a", "b"]), "a", &[pr(1, "a"), pr(2, "b")], &repo()).unwrap();
+        assert_eq!(cmds(&p), ["gh stack push", "gh stack submit"]);
     }
 
     #[test]
@@ -725,8 +756,8 @@ mod tests {
             &repo(),
         )
         .unwrap();
-        assert_eq!(cmds(&p), ["gh stack push", "gh stack submit"]);
-        assert_eq!(p.steps.len(), 2);
+        assert_eq!(cmds(&p), ["gh stack push"]);
+        assert_eq!(p.steps.len(), 1);
     }
 
     #[test]

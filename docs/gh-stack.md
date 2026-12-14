@@ -72,7 +72,7 @@ offers to enable `rerere` (a prompt, once, in interactive terminals). [src]
 | `add b` | Appends `b` (existing branches are adopted). Only allowed while on the top branch. | **Checks out `b`.** | — |
 | `view --json` | Read only. | — | Reads PR state. |
 | `submit [--auto]` | Refreshes `head`, `base`, PR refs, `id`, `number`. | Force-pushes (with lease) all unmerged branches, atomically. Keeps the checked-out branch. | Creates missing PRs, fixes PR base branches, creates the stack or appends to it. |
-| `push` | — | Pushes only. | — |
+| `push` | Refreshes PR states (merged, queued) and `head`/`base`, and saves. | Force-pushes (with lease) all unmerged branches, atomically. | Reads PR state. Creates and changes nothing. |
 | `unstack [N] [--local]` | Removes the stack. | — | Deletes stack `N` unless `--local`. PRs stay open. |
 | `link b1 b2 …` | **Not touched.** | Pushes **without force**. | Creates PRs, fixes bases, creates or appends to a stack. |
 | `rebase`, `sync`, `modify` | Rewrite it. | Rebase and move branches. | `sync` also pushes. |
@@ -134,11 +134,31 @@ branches of the gh stack that shares branches with `T`:
 | Situation | Commands | Verified |
 |---|---|---|
 | `G` does not exist | `gh stack init --base <trunk> T…`, restore checkout, *publish* | [exp] |
-| `G == T` (restack, moved commits, shifted labels) | *publish* | [exp] |
+| `G == T` (restack, moved commits, shifted labels), stack on GitHub, every branch has its PR | `gh stack push` | [src]; see below |
+| `G == T`, but a PR is missing or the stack was never submitted | *publish* | [exp] |
 | `T` is `G` plus branches on top | check out top of `G`, `gh stack add b` for each, restore checkout, *publish* (appends to the same GitHub stack) | [exp] |
 | A branch inserted or removed, nothing swapping places, `G` on GitHub | 1. `git push --force-with-lease --atomic <remote> T…` 2. create the missing PRs (§5) 3. `gh stack unstack <number>` 4. `gh stack init --base <trunk> T…`, restore checkout 5. `gh stack submit` | insert [exp]; remove not tested |
 | Branches swapping places (reorder), `G` on GitHub | 1. `gh stack unstack <number>` 2. point at trunk every open PR whose base branch is now above it 3. `gh stack init --base <trunk> T…`, restore checkout 4. *publish* | [exp] |
 | Any structural change, `G` never submitted | `gh stack unstack` from a branch of `G`, `gh stack init --base <trunk> T…`, restore checkout, *publish* | not tested |
+
+Why a push is enough when nothing about the stack's make-up changed. [src,
+`cmd/push.go` and `cmd/submit.go` at v0.3.0] `push` and `submit` share their
+first half: check the stack's base, refresh PR states from GitHub, fetch,
+force-push with lease. `push` then updates `head`/`base` in the catalog and
+saves it. `submit` goes on to, for each branch: create the PR if there is
+none; if there is one, change its base branch if it is wrong (which it
+refuses to do while the PR is in a stack: "cannot update while stacked");
+then create the stack on GitHub or append new PRs to it; then update
+`head`/`base` and save, as `push` does. With the stack on GitHub and a PR
+recorded for every branch, each of those extra steps finds nothing to do:
+the output is "PR #n … is up to date" per branch and "Stack on GitHub is up
+to date" [exp, §4 experiment above]. The one thing `submit` does that `push`
+does not, in that state, is switch off auto-merge on a PR that has it
+enabled.
+
+tt uses the short form only when the catalog shows a stack number and a PR
+for every unmerged branch, and its own lookup (§5) finds no branch without a
+PR. Otherwise it runs the full *publish*.
 
 Why two sequences for a stack that is on GitHub. The stack has to be replaced
 either way (§3), which gives it a new number, but how long it is gone and
