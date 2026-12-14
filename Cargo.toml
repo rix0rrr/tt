@@ -1,5 +1,5 @@
 [package]
-name = "tt"
+name = "tt-stack"
 version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
@@ -10,8 +10,8 @@ license = "MIT"
 keywords = ["git", "tui", "stacked-prs", "rebase", "github"]
 categories = ["command-line-utilities", "development-tools"]
 
-# The command and the library are called `tt` whatever the package is named
-# on crates.io, where `tt` itself is taken.
+# The package is `tt-stack` because `tt` is taken on crates.io. The command
+# it installs, and the library, are still called `tt`.
 [lib]
 name = "tt"
 

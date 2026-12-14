@@ -38,7 +38,7 @@ All four must be clean before a commit.
   then on `cargo build` reports "Fresh" and keeps producing the binary from
   that snapshot, whatever changes in `src/`. Use
   `--target-dir "$(mktemp -d)"`. If it happened: `rm -rf target/package &&
-  cargo clean -p tt`.
+  cargo clean -p tt-stack`.
 
 ## Rules
 

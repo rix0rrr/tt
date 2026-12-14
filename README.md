@@ -34,8 +34,11 @@ Both images are generated from the real UI by `tests/screenshots.rs`.
 Needs Rust and git 2.38 or newer.
 
 ```
-cargo install --path .
+cargo install tt-stack
 ```
+
+The crate is called `tt-stack`; the command it installs is `tt`. From a
+checkout of this repository, `cargo install --path .` does the same.
 
 For pull requests, `tt` drives GitHub's [`gh stack`](https://github.com/github/gh-stack)
 extension, so that needs to be installed too. Without it, everything except
