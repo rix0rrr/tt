@@ -9,6 +9,8 @@ section of the new version; its text becomes the release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 - Branches whose pull request was merged no longer linger in the stack as
   empty rows when `gh stack` has not recorded the merge yet. They are shown
   gray with `(merged)` just above trunk for as long as the local branch
