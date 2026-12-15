@@ -417,3 +417,48 @@ impl Forge for OpenPrs {
         unimplemented!()
     }
 }
+
+#[test]
+fn branch_gone_upstream_with_everything_in_trunk_is_shown_as_merged() {
+    use tt::model::Kind;
+    let r = stack3("c");
+    let _origin = r.with_origin();
+    gh_stack(&r, &[("a", false), ("b", false), ("c", false)]); // gh has not heard of the merge
+    // `a` lands on main and its remote branch is deleted, as GitHub does.
+    r.g(&["branch", "-f", "main", "a"]);
+    r.g(&["push", "-q", "origin", "--delete", "a"]);
+    assert!(
+        r.g(&["for-each-ref", "--format=%(upstream:track)", "refs/heads/a"])
+            .contains("gone")
+    );
+
+    let v = view(&r);
+    assert_eq!((names(&v), v.managed), (vec!["b".to_string(), "c".to_string()], Managed::Forge));
+    assert_eq!(own_stacks(&r), 0, "still gh's stack, not a copy with a structure change");
+    let labels: Vec<(String, bool, String)> = v
+        .rows
+        .iter()
+        .filter_map(|r| r.label.as_ref())
+        .map(|l| (l.name.clone(), l.merged, l.markers.clone()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("c".into(), false, "".into()),
+            ("b".into(), false, "".into()),
+            ("a".into(), true, "".into()),
+            ("main".into(), false, "".into())
+        ]
+    );
+    let a_row = v.rows.iter().find(|r| r.label.as_ref().is_some_and(|l| l.merged)).unwrap();
+    assert_eq!(a_row.kind, Kind::EmptyBranch);
+    assert!(!needs_rebase(&v));
+
+    // A branch that is gone upstream but still has commits of its own keeps
+    // its place, with the `?` marker.
+    r.g(&["push", "-q", "origin", "--delete", "b"]);
+    let v = view(&r);
+    assert_eq!(names(&v), ["b", "c"]);
+    let b = v.rows.iter().filter_map(|r| r.label.as_ref()).find(|l| l.name == "b").unwrap();
+    assert_eq!((b.markers.as_str(), b.gone, b.merged), ("?", true, false));
+}

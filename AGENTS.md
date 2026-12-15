@@ -53,7 +53,7 @@ All four must be clean before a commit.
 - **Never write `.git/gh-stack` or any other `gh-stack*` file.** Read it;
   change it only by running `gh stack` commands. If a workflow seems to
   need a direct write, stop and ask the user.
-- **Loading the view costs four git calls** (DESIGN §2). Do not add per-branch
+- **Loading the view costs four git calls, five with a forge stack** (DESIGN §2). Do not add per-branch
   or per-commit git calls to `model.rs` or `state::reconcile`; get the answer
   from `Snapshot` or `Graph`. Operations may call git, but not once per
   branch or per commit: ask for all of them in one call.

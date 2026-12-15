@@ -9,6 +9,17 @@ section of the new version; its text becomes the release notes on GitHub.
 
 ## [Unreleased]
 
+- Branches whose pull request was merged no longer linger in the stack as
+  empty rows when `gh stack` has not recorded the merge yet. They are shown
+  gray with `(merged)` just above trunk for as long as the local branch
+  exists.
+- Fetch (`f`) also refreshes which pull requests are merged.
+- A deleted remote branch is marked with a yellow `?` instead of a red `✗`.
+- Rebase onto trunk (`B`) shows the git command and the commits first and
+  asks. It no longer replays commits of merged branches, which caused
+  conflicts.
+- Publishing only pushes when no pull request has to be created or linked.
+
 ## [0.1.1] - 2026-12-14
 
 First release.

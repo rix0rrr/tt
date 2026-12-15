@@ -8,10 +8,16 @@ use crate::git::{Git, read};
 use crate::state::{Branch, Stack};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::process::Command;
 
-pub struct GitHub;
+#[derive(Default)]
+pub struct GitHub {
+    /// Local branches whose commits are all in trunk, and whether their
+    /// upstream branch is gone. Worked out once per load (`refresh`).
+    in_trunk: RefCell<Option<HashMap<String, bool>>>,
+}
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +50,7 @@ struct GhBranch {
     pull_request: Option<GhPr>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 struct GhPr {
     #[serde(default)]
@@ -123,10 +129,58 @@ fn parse(text: &str) -> Result<Catalog> {
     Ok(c)
 }
 
-fn catalog(git: &Git) -> Result<Option<Catalog>> {
+fn read_catalog(git: &Git) -> Result<Option<Catalog>> {
     match read(&git.common_dir()?.join("gh-stack")) {
         Some(text) => parse(&text).map(Some),
         None => Ok(None),
+    }
+}
+
+impl GitHub {
+    /// Local branches with nothing that trunk lacks, and whether their
+    /// upstream is gone. One git call per trunk.
+    fn in_trunk(&self, git: &Git, catalog: &Catalog) -> HashMap<String, bool> {
+        if let Some(known) = self.in_trunk.borrow().as_ref() {
+            return known.clone();
+        }
+        let mut trunks: Vec<&str> = catalog.stacks.iter().map(|s| s.trunk.branch.as_str()).collect();
+        trunks.sort();
+        trunks.dedup();
+        let mut found = HashMap::new();
+        for trunk in trunks {
+            let merged = format!("refs/heads/{trunk}");
+            let out = git.run(&[
+                "for-each-ref",
+                "--merged",
+                &merged,
+                "--format=%(refname:short)%09%(upstream:track)",
+                "refs/heads",
+            ]);
+            for (name, track) in out.unwrap_or_default().lines().filter_map(|l| l.split_once('\t')) {
+                found.insert(name.to_string(), track.contains("gone"));
+            }
+        }
+        *self.in_trunk.borrow_mut() = Some(found.clone());
+        found
+    }
+
+    /// gh's catalog, corrected for what gh has not heard yet: a branch whose
+    /// upstream is gone and whose commits are all in trunk is finished. gh
+    /// only records a merge when one of its own commands next runs.
+    fn catalog(&self, git: &Git) -> Result<Option<Catalog>> {
+        let Some(mut catalog) = read_catalog(git)? else { return Ok(None) };
+        let in_trunk = self.in_trunk(git, &catalog);
+        for stack in &mut catalog.stacks {
+            let trunk = stack.trunk.branch.clone();
+            for b in stack
+                .branches
+                .iter_mut()
+                .filter(|b| b.branch != trunk && in_trunk.get(&b.branch) == Some(&true))
+            {
+                b.pull_request.get_or_insert_with(GhPr::default).merged = true;
+            }
+        }
+        Ok(Some(catalog))
     }
 }
 
@@ -315,16 +369,34 @@ fn plan(catalog: Option<&Catalog>, stack: &Stack, current: &str, prs: &[Pr], rep
 
 impl Forge for GitHub {
     fn import(&self, git: &Git, branch: &str) -> Result<Option<Stack>> {
-        Ok(catalog(git)?.and_then(|c| import(&c, branch)))
+        Ok(self.catalog(git)?.and_then(|c| import(&c, branch)))
     }
 
     fn request_urls(&self, git: &Git) -> HashMap<String, String> {
-        catalog(git).ok().flatten().map(|c| request_urls(&c)).unwrap_or_default()
+        self.catalog(git).ok().flatten().map(|c| request_urls(&c)).unwrap_or_default()
+    }
+
+    fn refresh(&self, _git: &Git) {
+        *self.in_trunk.borrow_mut() = None;
+    }
+
+    fn sync(&self, git: &Git) {
+        // `gh stack view` refreshes pull request states (merged, queued) in
+        // gh's catalog and touches nothing else (docs/gh-stack.md §2). It
+        // fails when the current branch is in no gh stack; that is fine.
+        let _ = Command::new("gh")
+            .args(["stack", "view", "--json"])
+            .current_dir(&git.dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     }
 
     fn merged(&self, git: &Git) -> Vec<Merged> {
         let some = |s: &String| (!s.is_empty()).then(|| s.clone());
-        let catalog = catalog(git).ok().flatten();
+        let catalog = self.catalog(git).ok().flatten();
+        let in_trunk = catalog.as_ref().map(|c| self.in_trunk(git, c)).unwrap_or_default();
         let branches = catalog.iter().flat_map(|c| &c.stacks).flat_map(|s| &s.branches);
         branches
             .filter_map(|b| {
@@ -333,6 +405,7 @@ impl Forge for GitHub {
                     branch: b.branch.clone(),
                     merged_head: some(&pr.merged_head),
                     last_tip: some(&b.head),
+                    in_trunk: in_trunk.contains_key(&b.branch),
                 })
             })
             .collect()
@@ -350,7 +423,7 @@ impl Forge for GitHub {
     }
 
     fn plan_submit(&self, git: &Git, stack: &Stack) -> Result<SubmitPlan> {
-        let catalog = catalog(git)?;
+        let catalog = self.catalog(git)?;
         let current = git.current_branch().context("check out a branch of the stack first")?;
         let repo = repo(git, catalog.as_ref())?;
         let prs = pull_requests(git, &repo, &stack.names())?;
@@ -365,7 +438,7 @@ impl Forge for GitHub {
                     true => Ok(()),
                     false => Err(anyhow::anyhow!("`{step}` failed")),
                 },
-                Step::CreateRequests(pairs) => repo(git, catalog(git)?.as_ref()).and_then(|r| create_prs(git, &r, pairs)),
+                Step::CreateRequests(pairs) => repo(git, self.catalog(git)?.as_ref()).and_then(|r| create_prs(git, &r, pairs)),
             };
             if let Err(e) = result {
                 let rest: Vec<String> = plan.steps[i + 1..].iter().map(|s| s.to_string()).collect();

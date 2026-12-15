@@ -17,7 +17,7 @@ What the picture shows:
   middle of the stack.
 - A commit was added to the bottom branch, so everything above the
   **(needs restack: R)** line is stale. `R` restacks it.
-- `↑1`: one commit not pushed yet. `⇅`: local and pushed copies have
+- `↑1`: one commit not pushed yet. `?`: the remote branch was deleted. `⇅`: local and pushed copies have
   diverged, so the next push is a force push.
 - `[PR]` is a link to the branch's pull request (in terminals that support
   links).

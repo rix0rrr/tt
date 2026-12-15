@@ -84,7 +84,8 @@ const HELP: &[&str] = &[
     "E        edit the whole stack in your editor (git rebase -i --update-refs)",
     "b        add branch at commit    a  add existing branch to stack",
     "n        rename branch   D       delete unpushed or gone branch",
-    "f        fetch           S       submit to forge",
+    "f        fetch, fast-forward trunk, refresh pull request states",
+    "S        submit to forge",
     "I        drop unpublished structure changes",
     "r        reload          q Esc   quit / close",
     "",
@@ -93,9 +94,10 @@ const HELP: &[&str] = &[
     "",
     "Column after the branch name, compared with the pushed copy:",
     "  ↑n  n commits not pushed yet     ↓n  n commits on the remote you lack",
-    "  ⇅   both: needs a force push     ✗   the remote branch was deleted",
-    "A gray label with (merged): merged on the forge, but your local trunk",
-    "does not have the merge yet. Fetch (f) and restack (R).",
+    "  ⇅   both: needs a force push     ?   the remote branch was deleted",
+    "A gray label with (merged) inside the stack: merged on the forge, but its",
+    "commits are still in your stack. Fetch (f) and rebase (B). Just above",
+    "trunk: a finished branch that still exists locally; delete it with git.",
     "[PR] after a title links to the pull request (in terminals with hyperlinks).",
     "Branches above the `needs restack` line are stale. An operation that",
     "reaches up there restacks first.",
@@ -594,6 +596,10 @@ impl App {
             .context("there is no remote")?
             .to_string();
         self.git_visible(&["fetch", "--prune", &remote], screen)?;
+        // Merges on the forge delete remote branches; let the forge's tool
+        // record which pull requests are merged, so finished branches leave
+        // the stack.
+        self.forge.sync(&self.git);
         self.msg = "fetched".into();
         // Fast-forward trunk so that restacking picks up what was merged.
         if let Some(trunk) = self.view.stack.as_ref().map(|s| s.trunk.clone()) {

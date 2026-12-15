@@ -49,6 +49,8 @@ pub struct Merged {
     /// The branch's local tip when the forge's tool last saw it, if recorded.
     /// Lets a branch be recognized after it was deleted locally.
     pub last_tip: Option<String>,
+    /// The local branch still exists and everything on it is in trunk.
+    pub in_trunk: bool,
 }
 
 pub trait Forge {
@@ -58,6 +60,12 @@ pub trait Forge {
     fn request_urls(&self, _git: &Git) -> HashMap<String, String> {
         HashMap::new()
     }
+    /// Called at the start of every load: forget anything remembered about
+    /// the repository.
+    fn refresh(&self, _git: &Git) {}
+    /// After a fetch: let the forge's tool bring its own record of pull
+    /// request states up to date. Best effort.
+    fn sync(&self, _git: &Git) {}
     /// Branches whose pull request the forge has merged.
     fn merged(&self, _git: &Git) -> Vec<Merged> {
         Vec::new()
@@ -74,5 +82,5 @@ pub trait Forge {
 }
 
 pub fn detect() -> Box<dyn Forge> {
-    Box::new(github::GitHub)
+    Box::new(github::GitHub::default())
 }

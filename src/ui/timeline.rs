@@ -60,7 +60,7 @@ pub fn branch_width(view: &View) -> usize {
         .min(MAX_BRANCH)
 }
 
-/// Width of the remote status column (`↑2`, `⇅`, `✗`); 0 when no branch has one.
+/// Width of the remote status column (`↑2`, `⇅`, `?`); 0 when no branch has one.
 fn status_width(view: &View) -> usize {
     view.rows
         .iter()
@@ -144,7 +144,7 @@ pub fn render(view: &View, cursor: Option<Cursor>, links: bool, area: Rect, buf:
         }
 
         if let Some(l) = row.label.as_ref().filter(|l| !l.markers.is_empty()) {
-            let style = if l.gone { Style::new().fg(Color::Red) } else { dim() };
+            let style = if l.gone { Style::new().fg(Color::Yellow) } else { dim() };
             buf.set_stringn(status_x, y, &l.markers, (right.saturating_sub(status_x)) as usize, style);
         }
         let mut x = commit_x;

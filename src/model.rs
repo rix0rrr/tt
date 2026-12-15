@@ -199,7 +199,7 @@ pub fn layout(stack: &Stack, snap: &Snapshot, graph: &Graph, merged: &[Merged]) 
 
 fn markers(gone: bool, ahead: usize, behind: usize) -> String {
     match (gone, ahead, behind) {
-        (true, ..) => "✗".into(),
+        (true, ..) => "?".into(),
         (_, 0, 0) => String::new(),
         (_, a, 0) => format!("↑{a}"),
         (_, 0, b) => format!("↓{b}"),
@@ -303,6 +303,25 @@ fn stack_rows(
             r.phase = Some(Phase::Done);
         }
     }
+    // Merged branches that are still around locally, with nothing trunk
+    // lacks: finished. They get a gray row of their own just above trunk.
+    let floor = rows.len();
+    for m in forge.merged.iter().rev().filter(|m| m.in_trunk && snap.tip(&m.branch).is_some()) {
+        let shown = rows.iter().any(|r| r.label.as_ref().is_some_and(|l| l.name == m.branch));
+        if !shown {
+            rows.push(Row {
+                label: Some(Label {
+                    name: m.branch.clone(),
+                    current: snap.branch.as_ref() == Some(&m.branch),
+                    pushed: true,
+                    merged: true,
+                    ..Default::default()
+                }),
+                phase: Some(Phase::Done),
+                ..Row::new(Kind::EmptyBranch)
+            });
+        }
+    }
     let on_trunk = snap.branch.as_deref() == Some(&stack.trunk);
     rows.push(Row {
         label: Some(Label {
@@ -319,10 +338,9 @@ fn stack_rows(
     // in trunk (what is left of a merged branch that was under it), or
     // commits of a merged branch are still inside it.
     let on_leftovers = layout.branches.first().is_some_and(|b| graph.above_trunk(&b.base));
-    let carries_merged = rows.iter().any(|r| r.label.as_ref().is_some_and(|l| l.merged));
+    let carries_merged = rows[..floor].iter().any(|r| r.label.as_ref().is_some_and(|l| l.merged));
     if layout.behind_trunk() && (on_leftovers || carries_merged) {
-        let trunk_row = rows.len() - 1;
-        rows.insert(trunk_row, Row::new(Kind::RebaseLine));
+        rows.insert(floor, Row::new(Kind::RebaseLine));
     }
     // Restacking replays the lowest stale branch and everything above it.
     if let Some(first) = layout.first_stale() {
@@ -421,6 +439,7 @@ fn rebase_rows(git: &Git, snap: &Snapshot, graph: &Graph, rb: &RebaseState, belo
 
 pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
     // Settle a rebase that tt started and the user finished elsewhere.
+    forge.refresh(git);
     let settled = crate::ops::finish_pending(git, forge)?;
     let snap = Snapshot::load(git)?;
     let mut view = View {

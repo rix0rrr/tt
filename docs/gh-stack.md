@@ -70,7 +70,7 @@ offers to enable `rerere` (a prompt, once, in interactive terminals). [src]
 |---|---|---|---|
 | `init [--base T] b1 b2 …` | Adds a stack. Existing branches are adopted, missing ones created. Finds open PRs for adopted branches. Fails if any branch is already in a stack. | **Checks out the top branch.** | — |
 | `add b` | Appends `b` (existing branches are adopted). Only allowed while on the top branch. | **Checks out `b`.** | — |
-| `view --json` | Read only. | — | Reads PR state. |
+| `view --json` | Refreshes PR states (merged, queued) and saves, best effort. Nothing else. [src: `syncStackPRs` + `SaveNonBlocking`] | — | Reads PR state. |
 | `submit [--auto]` | Refreshes `head`, `base`, PR refs, `id`, `number`. | Force-pushes (with lease) all unmerged branches, atomically. Keeps the checked-out branch. | Creates missing PRs, fixes PR base branches, creates the stack or appends to it. |
 | `push` | Refreshes PR states (merged, queued) and `head`/`base`, and saves. | Force-pushes (with lease) all unmerged branches, atomically. | Reads PR state. Creates and changes nothing. |
 | `unstack [N] [--local]` | Removes the stack. | — | Deletes stack `N` unless `--local`. PRs stay open. |
@@ -197,6 +197,15 @@ Consequences for tt:
   base contains it: tt refuses to submit a stack with an empty branch.
 - tt cannot see a stack on GitHub that is not in the local catalog. After
   cloning, run `gh stack checkout <pr>` once.
+
+### Merges gh has not recorded
+
+gh marks a branch merged only when one of its commands next refreshes PR
+state. Until then the catalog lists a merged branch as open. [seen in use:
+14 branches merged on GitHub over a day, remote branches deleted, catalog
+untouched since before the first of them] tt therefore also treats a branch
+as merged when its upstream is gone and all its commits are in trunk, and
+after a fetch runs `gh stack view --json` so that gh catches up.
 
 ### Rebasing above merged branches
 
