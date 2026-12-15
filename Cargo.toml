@@ -1,6 +1,6 @@
 [package]
 name = "tt-stack"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A terminal UI for git that shows a stack of pull request branches as one timeline and does the stack operations for you"
