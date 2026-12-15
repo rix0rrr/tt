@@ -42,6 +42,7 @@ enum Then {
 enum Action {
     Op(Op),
     Submit(SubmitPlan),
+    DeleteBranches(Vec<String>),
 }
 
 enum Prompt {
@@ -84,7 +85,8 @@ const HELP: &[&str] = &[
     "E        edit the whole stack in your editor (git rebase -i --update-refs)",
     "b        add branch at commit    a  add existing branch to stack",
     "n        rename branch   D       delete unpushed or gone branch",
-    "f        fetch, fast-forward trunk, refresh pull request states",
+    "f        fetch, fast-forward trunk, refresh pull request states, delete",
+    "         local branches that are merged and gone upstream",
     "S        submit to forge",
     "I        drop unpublished structure changes",
     "r        reload          q Esc   quit / close",
@@ -97,7 +99,7 @@ const HELP: &[&str] = &[
     "  ⇅   both: needs a force push     ?   the remote branch was deleted",
     "A gray label with (merged) inside the stack: merged on the forge, but its",
     "commits are still in your stack. Fetch (f) and rebase (B). Just above",
-    "trunk: a finished branch that still exists locally; delete it with git.",
+    "trunk: a finished branch that still exists locally; fetch (f) deletes it.",
     "[PR] after a title links to the pull request (in terminals with hyperlinks).",
     "Branches above the `needs restack` line are stale. An operation that",
     "reaches up there restacks first.",
@@ -612,6 +614,57 @@ impl App {
             }
         }
         self.reload();
+        self.prune_finished()
+    }
+
+    fn delete_branches(&mut self, names: &[String]) -> Result<usize> {
+        if names.is_empty() {
+            return Ok(0);
+        }
+        let mut args = vec!["branch", "-D"];
+        args.extend(names.iter().map(String::as_str));
+        self.git.run(&args)?;
+        self.reload();
+        Ok(names.len())
+    }
+
+    /// After a fetch: delete local branches that are merged on the forge and
+    /// gone upstream. Those with nothing trunk lacks go without asking; the
+    /// others hold commits that exist nowhere else, so they are listed first.
+    fn prune_finished(&mut self) -> Result<()> {
+        let (empty, holding): (Vec<_>, Vec<_>) = self.view.finished.iter().cloned().partition(|(_, in_trunk)| *in_trunk);
+        let empty: Vec<String> = empty.into_iter().map(|(name, _)| name).collect();
+        let n = self.delete_branches(&empty)?;
+        if n > 0 {
+            self.msg = format!("{}; deleted {n} merged branch{}", self.msg, if n == 1 { "" } else { "es" });
+        }
+        if holding.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<String> = holding.into_iter().map(|(name, _)| name).collect();
+        let mut lines = vec![
+            format!(
+                "Delete {} more local branch{}?",
+                names.len(),
+                if names.len() == 1 { "" } else { "es" }
+            ),
+            String::new(),
+            "Their pull requests are merged and their remote branches are gone, but".into(),
+            "they hold commits that are not in trunk as such (normal after a squash".into(),
+            "merge). A local commit that never made it into the pull request would".into(),
+            "be lost with them.".into(),
+            String::new(),
+        ];
+        const SHOWN: usize = 12;
+        lines.extend(names.iter().take(SHOWN).map(|n| format!("  {n}")));
+        if names.len() > SHOWN {
+            lines.push(format!("  … {} more …", names.len() - SHOWN));
+        }
+        lines.extend([String::new(), "y: delete    any other key: keep".into()]);
+        self.prompt = Some(Prompt::Confirm {
+            lines,
+            then: Action::DeleteBranches(names),
+        });
         Ok(())
     }
 
@@ -820,6 +873,11 @@ impl App {
             Some(Prompt::Confirm { then, .. }) if c == 'y' => match then {
                 Action::Op(op) => self.run_op(op, screen),
                 Action::Submit(plan) => self.submit(&plan, screen),
+                Action::DeleteBranches(names) => self.try_or_msg(|app| {
+                    let n = app.delete_branches(&names)?;
+                    app.msg = format!("deleted {n} merged branch{}", if n == 1 { "" } else { "es" });
+                    Ok(())
+                }),
             },
             Some(Prompt::Conflict) => match c {
                 'y' => self.try_or_msg(|app| app.import()),

@@ -13,7 +13,9 @@ section of the new version; its text becomes the release notes on GitHub.
   empty rows when `gh stack` has not recorded the merge yet. They are shown
   gray with `(merged)` just above trunk for as long as the local branch
   exists.
-- Fetch (`f`) also refreshes which pull requests are merged.
+- Fetch (`f`) also refreshes which pull requests are merged, and deletes
+  local branches that are merged and gone upstream (asking first for those
+  that hold commits not in trunk).
 - A deleted remote branch is marked with a yellow `?` instead of a red `✗`.
 - Rebase onto trunk (`B`) shows the git command and the commits first and
   asks. It no longer replays commits of merged branches, which caused

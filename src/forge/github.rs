@@ -384,6 +384,14 @@ impl Forge for GitHub {
         // `gh stack view` refreshes pull request states (merged, queued) in
         // gh's catalog and touches nothing else (docs/gh-stack.md §2). It
         // fails when the current branch is in no gh stack; that is fine.
+        // Nothing to ask when gh knows no repository on GitHub for the catalog.
+        let on_github = read_catalog(git)
+            .ok()
+            .flatten()
+            .is_some_and(|c| parse_repo(&c.repository).is_some());
+        if !on_github {
+            return;
+        }
         let _ = Command::new("gh")
             .args(["stack", "view", "--json"])
             .current_dir(&git.dir)

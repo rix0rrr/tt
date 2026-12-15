@@ -70,7 +70,7 @@ The main keys in `tt e` (`?` lists all of them):
 | `[` `]` | Move a branch label down / up by one commit |
 | `R` | Restack: put stale branches back on the branches below them |
 | `B` | Rebase: move the whole stack onto trunk's tip, and restack |
-| `f` | Fetch, and fast-forward local trunk |
+| `f` | Fetch, fast-forward local trunk, delete local branches that are merged and gone upstream |
 | `s` `w` `d` | Squash into the commit below, reword, drop |
 | `b` | Put a new branch on a commit (the name is suggested) |
 | `m` | Check out the selected branch (restacking up to it first if it is stale) or commit |

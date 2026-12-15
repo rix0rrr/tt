@@ -300,7 +300,7 @@ Top of the stack is at the top of the screen, trunk at the bottom.
   whether or not the forge's tool has recorded the merge yet (it only does
   when one of its commands runs). It leaves the stack. While the local
   branch exists it is shown on a gray row of its own just above trunk, with
-  `(merged)`; delete the branch with git to make the row go away.
+  `(merged)`; the next fetch (`f`) deletes the branch.
 - **Remote status column.** Between the branch column and the commits, in
   gray: `↑n` the branch has n commits its remote copy lacks (push needed),
   `↓n` the remote has n commits the branch lacks, `⇅` both (a force push is
@@ -477,7 +477,7 @@ names each branch's own commits and nothing else.) Requires git 2.38.
 | Remove branch from stack | State only; the git branch is kept. The branch above takes over its commits. |
 | Rename / delete branch | Only for branches that are not on a remote. Deleting hands the commits to the branch above. |
 | Delete gone branch | See §3: the branch above keeps its `base`, so restack drops the commits. |
-| Fetch | `git fetch --prune`, then fast-forward trunk (`git fetch <remote> <trunk>:<trunk>`, or `merge --ff-only` when trunk is checked out), then `Forge::sync`: the forge's tool refreshes its record of pull request states (for GitHub `gh stack view --json`, which changes nothing else). |
+| Fetch | `git fetch --prune`, then fast-forward trunk (`git fetch <remote> <trunk>:<trunk>`, or `merge --ff-only` when trunk is checked out), then `Forge::sync`: the forge's tool refreshes its record of pull request states (for GitHub `gh stack view --json`, which changes nothing else). Finally it deletes local branches that are finished: merged on the forge with their upstream branch gone (never the checked-out one). Those with nothing that trunk lacks are deleted without asking. The others hold commits that exist nowhere else, as after a squash merge, where a commit that never reached the pull request would be lost: they are listed and deleted only on confirmation. |
 | Submit | Show the `Forge::plan_submit` commands, confirm, `Forge::submit`. |
 | Discard structure changes | Drop the pending copy and follow the forge's stack again. |
 | Undo | Restore `undo.json`. |

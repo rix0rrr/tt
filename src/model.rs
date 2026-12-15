@@ -100,6 +100,11 @@ pub struct View {
     pub managed: Managed,
     /// Raw `git status` output the view was built from, for change detection.
     pub status: String,
+    /// Local branches that are done with: merged on the forge and their
+    /// upstream branch deleted. With each: whether everything on it is in
+    /// trunk (if not, it holds commits that exist nowhere else, as after a
+    /// squash merge). The checked-out branch is never listed.
+    pub finished: Vec<(String, bool)>,
 }
 
 /// What the forge knows about branches, beyond the stack itself.
@@ -453,6 +458,14 @@ pub fn load(git: &Git, forge: &dyn Forge) -> Result<View> {
         urls: forge.request_urls(git),
         merged: forge.merged(git),
     };
+
+    let gone = |name: &str| snap.tip(name).is_some() && snap.upstream.contains_key(name) && snap.remote_tip(name) == Some(None);
+    view.finished = info
+        .merged
+        .iter()
+        .filter(|m| gone(&m.branch) && snap.branch.as_ref() != Some(&m.branch))
+        .map(|m| (m.branch.clone(), m.in_trunk))
+        .collect();
 
     // One `git log` covers the stack's branches, their remote counterparts and HEAD.
     let found = state::find_stack(git, forge, &snap)?;

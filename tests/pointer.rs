@@ -462,3 +462,37 @@ fn branch_gone_upstream_with_everything_in_trunk_is_shown_as_merged() {
     let b = v.rows.iter().filter_map(|r| r.label.as_ref()).find(|l| l.name == "b").unwrap();
     assert_eq!((b.markers.as_str(), b.gone, b.merged), ("?", true, false));
 }
+
+#[test]
+fn fetch_deletes_finished_branches_and_asks_about_those_holding_commits() {
+    use tt::ui::app::{App, Mode, Screen};
+    struct NoScreen;
+    impl Screen for NoScreen {
+        fn suspend(&mut self) {}
+        fn resume(&mut self) {}
+    }
+    let r = Repo::new();
+    for b in ["a", "b", "c", "d"] {
+        r.branch(b);
+    }
+    let _origin = r.with_origin();
+    // `a` landed as it was; `b` was squash-merged (gh knows); both remote branches are deleted.
+    r.g(&["branch", "-f", "main", "a"]);
+    r.g(&["push", "-q", "origin", "main"]);
+    r.g(&["push", "-q", "origin", "--delete", "a", "b"]);
+    gh_stack(&r, &[("a", false), ("b", true), ("c", false), ("d", false)]);
+
+    let mut app = App::new(r.git.clone(), github(), Mode::Edit);
+    app.key('f', &mut NoScreen);
+    assert!(
+        r.git.branch_tip("a").is_none(),
+        "nothing on it that trunk lacks: deleted without asking"
+    );
+    assert!(app.msg.contains("deleted 1 merged branch"), "{}", app.msg);
+    assert!(r.git.branch_tip("b").is_some(), "holds commits: asked first");
+    app.key('y', &mut NoScreen);
+    assert!(r.git.branch_tip("b").is_none());
+    assert!(r.git.branch_tip("c").is_some() && r.git.branch_tip("d").is_some());
+    assert_eq!(names(&app.view), ["c", "d"]);
+    assert_eq!(r.git.current_branch().unwrap(), "d");
+}
